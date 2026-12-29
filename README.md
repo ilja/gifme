@@ -21,14 +21,6 @@ just install
 
 This builds Gifme and puts it in `/Applications`. The first time that you record, macOS asks you to allow screen recording. Run `just` to see what else there is.
 
-## Record from the command line
-
-```sh
-/Applications/Gifme.app/Contents/MacOS/Gifme --record 200,200,640,400 3 demo.gif
-```
-
-This records 3 seconds of an area at x 200 and y 200, 640 points wide and 400 high. Unlike most tools, y counts from the bottom of the screen.
-
 ## License
 
 [MIT](LICENSE)
