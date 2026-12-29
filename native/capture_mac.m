@@ -132,7 +132,12 @@ typedef struct { off_t at; size_t length; double time; } Frame;
     [_lock unlock];
     if (late) return;
     [stream startCaptureWithCompletionHandler:^(NSError *issue) {
-        if (issue) [self fail:issue.localizedDescription];
+        if (issue) return [self fail:issue.localizedDescription];
+        // Stop may have come while it started, and then had nothing to stop yet.
+        [self->_lock lock];
+        BOOL stopped = self->_stopped;
+        [self->_lock unlock];
+        if (stopped) [stream stopCaptureWithCompletionHandler:^(NSError *late) { (void)late; }];
     }];
 }
 

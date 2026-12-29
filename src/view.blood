@@ -11,14 +11,11 @@ pub const CHROME_BOTTOM: f32 = 46.0
 priv const LINE: f32 = 1.0
 priv const CHROME: u32 = 0x2a2a2d
 priv const SIDE: f32 = 24.0
-pub const STRIP_W: f32 = 658.0
 pub const STRIP_H: f32 = 44.0
 /// Room around the preview. Above it are the buttons of the window.
 priv const STAGE_TOP: f32 = 36.0
 priv const STAGE_EDGE: f32 = 16.0
 priv const PANEL_H: f32 = 242.0
-/// The width of a trim handle.
-priv const HANDLE_W: f32 = 10.0
 priv const LABEL_W: f32 = 92.0
 priv const INK: u32 = 0xe8e8ea
 priv const RED: u32 = 0xdc2626
@@ -193,12 +190,13 @@ priv fn draw_timeline(s: Session, mut v: ui.View<Msg>) {
         let shade = ui.Color.from_rgb(0x09090b, 0.78)
         place(mut v, "cut_before", 0.0, 0.0, from, STRIP_H, 0.0, shade)
         place(mut v, "cut_after", to, 0.0, STRIP_W - to, STRIP_H, 0.0, shade)
-        place(mut v, "top", from, 0.0, to - from, 3.0, 0.0, red)
-        place(mut v, "bottom", from, STRIP_H - 3.0, to - from, 3.0, 0.0, red)
+        let (left, right) = handles(s)
+        place(mut v, "top", left, 0.0, right + HANDLE_W - left, 3.0, 0.0, red)
+        place(mut v, "bottom", left, STRIP_H - 3.0, right + HANDLE_W - left, 3.0, 0.0, red)
         // Behind a handle it would show at the edges.
-        if now >= from + HANDLE_W && now + 2.0 <= to - HANDLE_W { place(mut v, "now", now, 0.0, 2.0, STRIP_H, 0.0, ink(1.0)) }
-        place(mut v, "start", from, 0.0, HANDLE_W, STRIP_H, 0.0, red)
-        place(mut v, "end", to - HANDLE_W, 0.0, HANDLE_W, STRIP_H, 0.0, red)
+        if now >= left + HANDLE_W && now + 2.0 <= right { place(mut v, "now", now, 0.0, 2.0, STRIP_H, 0.0, ink(1.0)) }
+        place(mut v, "start", left, 0.0, HANDLE_W, STRIP_H, 0.0, red)
+        place(mut v, "end", right, 0.0, HANDLE_W, STRIP_H, 0.0, red)
         v.button_box("hold", "", .Fill, .Fill, clear_style(mut v), .Nothing)
         v.describe_label("Start, end and playhead")
         v.on_drag { ev => .Some(.Timeline { began: ev.kind is .Start, at: ev.ratio_x() }) }

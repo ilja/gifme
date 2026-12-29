@@ -7,22 +7,38 @@
 namespace gifme
 
 /// The window with the hole, as `ui` has no such window. `native/viewfinder_mac.m` implements it.
-pub extern service Viewfinder {
+pub service Viewfinder {
     /// Opens the hole in the window with this title, `edges` from its left, top, right and bottom. Locked it cannot move or change size.
-    fn open(title: [u8], edges: [f32], locked: u32) = "gifme_viewfinder_open"
+    fn open(title: [u8], edges: [f32], locked: u32)
     /// Writes `x` and `y` of the bottom left of the window.
+    fn place(mut place: [f32])
+    fn move_along(began: u32)
+    fn size(began: u32)
+}
+
+/// The native side of `Viewfinder.Live`.
+pub extern service ViewfinderSys {
+    fn open(title: [u8], edges: [f32], locked: u32) = "gifme_viewfinder_open"
     fn place(mut place: [f32]) = "gifme_viewfinder_place"
     fn move_along(began: u32) = "gifme_viewfinder_move"
     fn size(began: u32) = "gifme_viewfinder_size"
 }
 
+pub layer Viewfinder.Live: Viewfinder needs { ViewfinderSys } {
+    fn open(title: [u8], edges: [f32], locked: u32) { ViewfinderSys.open(title, edges, locked) }
+    fn place(mut place: [f32]) { ViewfinderSys.place(mut place) }
+    fn move_along(began: u32) { ViewfinderSys.move_along(began) }
+    fn size(began: u32) { ViewfinderSys.size(began) }
+}
+
+priv const UNREADABLE: str = "The recording could not be read."
 priv const VIEWFINDER_TITLE: str = "Gifme"
 priv const TICK_MILLIS: i64 = 16
 /// No tick counts for longer. The first one after a rest comes late.
 priv const LONGEST_TICK: f32 = 0.1
 
 /// What the program does around the session: it reads the clock, records, asks for GIFs and saves them.
-priv struct App {
+pub struct App {
     session: Session = Session {}
     /// What windows may use of the screen.
     room: Region = Region { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -50,7 +66,7 @@ priv fn placed(area: Region) -> Region needs { Viewfinder } {
 /// The size of the window around an area of this size.
 priv fn around(w: f32, h: f32) -> ui.Size { ui.Size.new(w + 2.0 * CHROME_SIDE, h + CHROME_TOP + CHROME_BOTTOM) }
 
-priv fn App.take(mut a: App, msg: Msg, shop: Workshop) needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, ui.desktop.Host } {
+pub fn App.take(mut a: App, msg: Msg, shop: Workshop) needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, ui.desktop.Host } {
     if msg is .MoveWindow { began } { return Viewfinder.move_along(if began { 1 } else { 0 }) }
     if msg is .SizeWindow { began } { return Viewfinder.size(if began { 1 } else { 0 }) }
     if msg is .Tick { a.pass_time(shop) } else { a.session.take(msg) }
@@ -58,18 +74,18 @@ priv fn App.take(mut a: App, msg: Msg, shop: Workshop) needs { Capture, Viewfind
         .Record => {
             a.session.area = placed(a.session.area)
             let area = a.session.area
-            shop.give_up()
+            a.forget_gif(shop)
             Capture.start(area.x, area.y, area.w, area.h)
         }
         .Stop => a.stop_recording()
-        .Discard => shop.give_up()
+        .Discard => a.forget_gif(shop)
         .Save => a.ask_where_to_save()
         _ => {}
     }
     a.make_gif(shop)
 }
 
-priv fn App.needs_ticks(a: App) -> bool { a.session.stage == .Recording || (a.session.stage == .Editing && (a.session.playing || a.session.making)) }
+pub fn App.needs_ticks(a: App) -> bool { a.session.stage == .Recording || (a.session.stage == .Editing && (a.session.playing || a.session.making)) }
 
 priv fn App.pass_time(mut a: App, shop: Workshop) needs { Capture, std.sys.Clock, std.sys.Fs } {
     let now = std.sys.Clock.now()
@@ -88,13 +104,24 @@ priv fn App.pass_time(mut a: App, shop: Workshop) needs { Capture, std.sys.Clock
     }
 }
 
+/// The GIF, and where it should go, belong to one recording. No job has number zero.
+priv fn App.forget_gif(mut a: App, shop: Workshop) {
+    shop.give_up()
+    a.asked = 0
+    a.gif = .None
+    a.save_to = .None
+}
+
 priv fn App.receive(mut a: App, move made: Made) needs { std.sys.Fs } {
     if made.number != a.asked { return }
     a.made = made.number
     a.gif = move made.gif
     a.session.making = false
     a.session.bytes = if a.gif is .Some(gif) { gif.bytes.len() } else { 0 }
-    if a.gif is .None { a.session.notice = "The recording could not be read." }
+    if a.gif is .None {
+        a.save_to = .None
+        a.session.notice = UNREADABLE
+    }
     a.save_when_made()
 }
 
@@ -133,6 +160,10 @@ priv fn App.ask_where_to_save(mut a: App) needs { Capture, std.sys.Fs, ui.deskto
         }
     }
     if chosen is .None { return }
+    if a.gif is .None && !a.session.making {
+        a.session.notice = UNREADABLE
+        return
+    }
     a.save_to = chosen
     a.session.notice = "Saving…"
     a.save_when_made()
@@ -249,7 +280,7 @@ priv fn read_area(text: str) -> Option<Region> {
 }
 
 pub fn main() -> u8 {
-    provide { Capture, Viewfinder, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ui.desktop.DesktopSys } {
+    provide { CaptureSys, Capture.Live, ViewfinderSys, Viewfinder.Live, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ui.desktop.DesktopSys } {
         let args = std.os.args()
         if args.is_empty() { return run_program() }
         if args.len() == 4 && args[0] == "--record" && read_area(args[1]) is .Some(area) {

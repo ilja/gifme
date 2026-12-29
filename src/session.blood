@@ -6,8 +6,11 @@ pub const LONGEST_RECORDING: f32 = 60.0
 pub const SHORTEST_CLIP: f32 = 0.4
 pub const LEAST_AREA_W: f32 = 260.0
 pub const LEAST_AREA_H: f32 = 120.0
-/// How near a trim handle the pointer must be to take it, as a part of the timeline.
-priv const HANDLE_REACH: f32 = 0.025
+/// The width of the timeline and of a trim handle, in points.
+pub const STRIP_W: f32 = 658.0
+pub const HANDLE_W: f32 = 10.0
+/// How near a trim handle the pointer must be to take it.
+priv const HANDLE_REACH: f32 = 6.0
 
 @derive(Eq, Show, Copy)
 pub enum Stage { Choosing, Recording, Editing }
@@ -59,6 +62,8 @@ pub struct Session {
     played: f32 = 0.0
     playing: bool = false
     grip: Grip = .Playhead
+    /// How far from its edge the pointer took a handle, as a part of the timeline.
+    grip_offset: f32 = 0.0
     speed: f32 = 1.0
     loop_ix: u64 = 0
     size_ix: u64 = 0
@@ -157,15 +162,39 @@ pub fn Session.finish_recording(mut s: Session, seconds: f32, source: PixelSize)
     s.notice = ""
 }
 
+/// The left sides of the two trim handles, in points on the timeline. They lie inside the selection, and beside it when
+/// it is too short for both.
+pub fn handles(s: Session) -> (f32, f32) {
+    let from = s.start / s.recorded * STRIP_W
+    let to = s.end / s.recorded * STRIP_W
+    if to - from >= 3.0 * HANDLE_W { return (from, to - HANDLE_W) }
+    let right = to.max(HANDLE_W).min(STRIP_W - HANDLE_W)
+    ((from - HANDLE_W).max(0.0).min(right - HANDLE_W), right)
+}
+
+/// What the pointer takes at `x` points: the nearest handle when it is on it or almost, and else the playhead.
+priv fn grip_at(s: Session, x: f32) -> Grip {
+    let (left, right) = handles(s)
+    // Between the handles a part stays free for the playhead.
+    let inside = HANDLE_REACH.min((right - left - HANDLE_W) / 3.0)
+    if x >= left - HANDLE_REACH && x <= left + HANDLE_W + inside { return .Start }
+    if x >= right - inside && x <= right + HANDLE_W + HANDLE_REACH { return .End }
+    .Playhead
+}
+
 /// Takes hold of what is under the pointer on the timeline, or moves what is held. `at` goes from 0 to 1.
 priv fn drag_timeline(mut s: Session, began: bool, at: f32) {
-    let time = at * s.recorded
     if began {
-        let from_start = (at - s.start / s.recorded).abs()
-        let from_end = (at - s.end / s.recorded).abs()
-        s.grip = if from_start.min(from_end) > HANDLE_REACH { .Playhead } else if from_start <= from_end { .Start } else { .End }
+        s.grip = grip_at(s, at * STRIP_W)
+        // A handle stays where it is until the pointer moves.
+        s.grip_offset = match s.grip {
+            .Start => at - s.start / s.recorded
+            .End => at - s.end / s.recorded
+            .Playhead => 0.0
+        }
         s.playing = false
     }
+    let time = (at - s.grip_offset) * s.recorded
     match s.grip {
         .Start => {
             s.start = time.min(s.end - SHORTEST_CLIP).max(0.0)

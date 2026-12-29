@@ -1,21 +1,48 @@
-/// The recording of the screen. `native/capture_mac.m` makes it and keeps its frames.
+/// The recording of the screen. `native/capture_mac.m` makes it and keeps its frames; a test has a screen that is not real.
 namespace gifme
 
-pub shareable extern service Capture {
+pub shareable service Capture {
     /// Records this area from now on, in place of what was recorded before.
+    fn start(x: f32, y: f32, w: f32, h: f32)
+    fn stop()
+    fn status() -> u32
+    fn fault(mut text: [u8]) -> u64
+    /// Seconds from the first frame.
+    fn seconds() -> f32
+    /// The width in the upper 32 bits and the height in the lower.
+    fn size() -> u64
+    fn count() -> u64
+    fn time(frame: u64) -> f32
+    /// Writes a frame as BGRA, and answers zero when it cannot.
+    fn read(frame: u64, mut pixels: [u8]) -> u32
+    fn stamp(mut text: [u8]) -> u64
+}
+
+/// The native side of `Capture.Live`.
+pub shareable extern service CaptureSys {
     fn start(x: f32, y: f32, w: f32, h: f32) = "gifme_capture_start"
     fn stop() = "gifme_capture_stop"
     fn status() -> u32 = "gifme_capture_status"
     fn fault(mut text: [u8]) -> u64 = "gifme_capture_fault"
-    /// Seconds from the first frame.
     fn seconds() -> f32 = "gifme_capture_seconds"
-    /// The width in the upper 32 bits and the height in the lower.
     fn size() -> u64 = "gifme_capture_size"
     fn count() -> u64 = "gifme_capture_count"
     fn time(frame: u64) -> f32 = "gifme_capture_time"
-    /// Writes a frame as BGRA, and answers zero when it cannot.
     fn read(frame: u64, mut pixels: [u8]) -> u32 = "gifme_capture_read"
     fn stamp(mut text: [u8]) -> u64 = "gifme_capture_stamp"
+}
+
+pub layer Capture.Live: Capture needs { CaptureSys } {
+    fn start(x: f32, y: f32, w: f32, h: f32) { CaptureSys.start(x, y, w, h) }
+    fn stop() { CaptureSys.stop() }
+    fn status() -> u32 { CaptureSys.status() }
+    fn fault(mut text: [u8]) -> u64 { CaptureSys.fault(mut text) }
+    fn seconds() -> f32 { CaptureSys.seconds() }
+    fn size() -> u64 { CaptureSys.size() }
+    fn count() -> u64 { CaptureSys.count() }
+    fn time(frame: u64) -> f32 { CaptureSys.time(frame) }
+    fn read(frame: u64, mut pixels: [u8]) -> u32 { CaptureSys.read(frame, mut pixels) }
+    fn stamp(mut text: [u8]) -> u64 { CaptureSys.stamp(mut text) }
 }
 
 // As in `native/capture_mac.m`.

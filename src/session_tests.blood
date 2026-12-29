@@ -165,3 +165,33 @@ test "the preview has the real size of the GIF, and shrinks only without room" {
     s.take(.PickSize(3))
     assert preview_scale(s, small.w, small.h) == 1.0
 }
+
+test "both handles of a short selection can be taken, and do not jump" {
+    let s = Session {}
+    s.finish_recording(60.0, PixelSize { w: 640, h: 400 })
+    s.start = 30.0
+    s.end = 30.5
+    let (left, right) = handles(s)
+    assert right >= left + HANDLE_W
+    s.take(.Timeline { began: true, at: (left + HANDLE_W / 2.0) / STRIP_W })
+    assert s.grip == .Start
+    assert (s.start - 30.0).abs() < 0.01
+    s.take(.Timeline { began: true, at: (right + HANDLE_W / 2.0) / STRIP_W })
+    assert s.grip == .End
+    assert (s.end - 30.5).abs() < 0.01
+}
+
+test "handles stay on the strip and apart, wherever the selection is" {
+    let s = Session {}
+    s.finish_recording(60.0, PixelSize { w: 640, h: 400 })
+    for start in [0.0f32, 0.2, 10.0, 59.0, 59.6] {
+        for length in [0.4f32, 1.0, 2.0, 5.0] {
+            s.start = start
+            s.end = (start + length).min(60.0)
+            let (left, right) = handles(s)
+            assert left >= 0.0
+            assert right >= left + HANDLE_W
+            assert right + HANDLE_W <= STRIP_W + 0.001
+        }
+    }
+}

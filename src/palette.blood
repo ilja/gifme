@@ -37,7 +37,7 @@ priv struct Shade { rgb: [f32; 3], count: f32 }
 
 /// A group of shades that becomes one color.
 @derive(Copy)
-priv struct Group { from: u64, to: u64, mean: [f32; 3], axis: u64, spread: f64 }
+priv struct Group { from: u64, to: u64, mean: [f64; 3], axis: u64, spread: f64 }
 
 priv fn group_of(shades: [Shade], from: u64, to: u64) -> Group {
     let count: f64 = 0.0
@@ -54,7 +54,7 @@ priv fn group_of(shades: [Shade], from: u64, to: u64) -> Group {
     }
     let group = Group { from, to, mean: [0.0; 3], axis: 0, spread: 0.0 }
     for axis in 0..3u64 {
-        group.mean[axis] = (sums[axis] / count).to_f32()
+        group.mean[axis] = sums[axis] / count
         let spread = squares[axis] - sums[axis] * sums[axis] / count
         if to - from > 1 && spread > group.spread {
             group.spread = spread
@@ -68,7 +68,7 @@ priv fn group_of(shades: [Shade], from: u64, to: u64) -> Group {
 priv fn part(mut shades: [Shade], group: Group) -> u64 {
     let border = group.from
     for i in group.from..group.to {
-        if shades[i].rgb[group.axis] <= group.mean[group.axis] {
+        if shades[i].rgb[group.axis].to_f64() <= group.mean[group.axis] {
             let low = shades[i]
             shades[i] = shades[border]
             shades[border] = low

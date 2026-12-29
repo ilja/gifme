@@ -1,0 +1,195 @@
+/// The whole way from Record to a file, with a screen, a disk and a save dialog that are not real.
+namespace gifme
+
+/// What a test does with the screen of `FakeScreen`.
+priv service ScreenControl {
+    /// From now on no frame can be read, or it can again.
+    fn break_frames(broken: bool)
+    /// From now on the recording has failed.
+    fn fail_recording()
+}
+
+priv const FRAMES: u64 = 20
+
+/// A recording of two seconds, 64 by 40, with a new frame each tenth of a second.
+priv layer FakeScreen: Capture, ScreenControl {
+    let broken: Shared<Mutex<bool>> = Shared.new_mutex(false)
+    let failed: Shared<Mutex<bool>> = Shared.new_mutex(false)
+
+    fn break_frames(now: bool) { broken.with_mutex { mut b => b = now } }
+    fn fail_recording() { failed.with_mutex { mut f => f = true } }
+    fn start(x: f32, y: f32, w: f32, h: f32) {}
+    fn stop() {}
+    fn status() -> u32 { if (failed.with_mutex { mut f => f }) { CAPTURE_FAILED } else { 2 } }
+    fn fault(mut text: [u8]) -> u64 { 0 }
+    fn seconds() -> f32 { 2.0 }
+    fn size() -> u64 { 64 << 32 | 40 }
+    fn count() -> u64 { FRAMES }
+    fn time(frame: u64) -> f32 { frame.to_f32() / 10.0 }
+    fn read(frame: u64, mut pixels: [u8]) -> u32 {
+        if (broken.with_mutex { mut b => b }) { return 0 }
+        for i in 0..pixels.len() { pixels[i] = if i / 4 % 64 == frame { 200 } else { 20 } }
+        1
+    }
+    fn stamp(mut text: [u8]) -> u64 { 0 }
+}
+
+priv layer NoViewfinder: Viewfinder {
+    fn open(title: [u8], edges: [f32], locked: u32) {}
+    fn place(mut place: [f32]) {}
+    fn move_along(began: u32) {}
+    fn size(began: u32) {}
+}
+
+/// The app with a maker that works only when a test says so.
+priv linear struct Bench {
+    app: App
+    shop: Workshop
+    jobs: std.sync.Channel<Job>
+    done: std.sync.Sink<Made>
+    wanted: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+priv fn open_bench() -> Bench {
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let made: std.sync.Channel<Made> = std.sync.Channel.new(0)
+    let done = made.sink()
+    let wanted = std.sync.Shared.new_atomic<u64>(0)
+    let shop = Workshop { jobs: jobs.sink(), made: move made, wanted: wanted.share() }
+    Bench { app: App {}, shop: move shop, jobs: move jobs, done: move done, wanted: move wanted }
+}
+
+priv fn close_bench(move b: Bench) {
+    let Bench { app: _, shop, jobs, done, wanted } = move b
+    Workshop.close(move shop)
+    std.sync.Channel.release(move jobs)
+    std.sync.Sink.release(move done)
+    std.sync.Shared.release_atomic(move wanted)
+}
+
+priv fn Bench.take(mut b: Bench, msg: Msg) needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, ui.desktop.Host } { b.app.take(msg, b.shop) }
+
+/// Lets the maker finish all its jobs, without the app hearing of it yet.
+priv fn Bench.make(b: Bench) needs { Capture } {
+    loop {
+        let next = b.jobs.try_recv()
+        match move next {
+            .Ok(job) => make_one(job, b.done, b.wanted)
+            .Err(_) => return
+        }
+    }
+}
+
+priv fn Bench.record(mut b: Bench) needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, ui.desktop.Host } {
+    b.take(.Record)
+    b.take(.Stop)
+}
+
+test "a recording is saved with the choices that were made" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.record()
+        assert b.app.session.stage == .Editing
+        assert b.app.needs_ticks()
+        b.make()
+        b.take(.Tick)
+        assert !b.app.session.making
+        let whole = b.app.session.bytes
+        assert whole > 0
+        b.take(.PickSize(2))
+        assert b.app.session.making
+        b.make()
+        b.take(.Tick)
+        assert b.app.session.bytes < whole
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/a.gif"))
+        b.take(.Save)
+        assert b.app.session.notice == "Saved a.gif"
+        let file = std.sys.Fs.read("/a.gif")?
+        assert file.len() == b.app.session.bytes
+        assert image.inspect(file, image.Caps.default())?.w == 32
+    }
+}
+
+test "saving waits until the GIF is made, also when nothing plays" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.record()
+        b.take(.PlayOrPause)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/a.gif"))
+        b.take(.Save)
+        assert !std.sys.Fs.exists("/a.gif")?
+        assert b.app.needs_ticks()
+        b.make()
+        b.take(.Tick)
+        assert std.sys.Fs.exists("/a.gif")?
+        assert !b.app.needs_ticks()
+    }
+}
+
+test "a new recording is not saved where the one before should have gone" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.record()
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/a.gif"))
+        b.take(.Save)
+        b.take(.Discard)
+        b.record()
+        b.make()
+        b.take(.Tick)
+        assert b.app.session.bytes > 0
+        assert !std.sys.Fs.exists("/a.gif")?
+    }
+}
+
+test "a GIF that was ready just before a new recording is not taken for it" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.record()
+        b.make()
+        b.take(.Discard)
+        b.take(.Record)
+        b.take(.Tick)
+        assert b.app.gif is .None
+        assert b.app.session.bytes == 0
+    }
+}
+
+test "a GIF that cannot be made is not saved later either" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        ScreenControl.break_frames(true)
+        b.record()
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/a.gif"))
+        b.take(.Save)
+        b.make()
+        b.take(.Tick)
+        assert b.app.session.notice == "The recording could not be read."
+        // Now there is nothing to wait for.
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/b.gif"))
+        b.take(.Save)
+        assert b.app.session.notice == "The recording could not be read."
+        ScreenControl.break_frames(false)
+        b.take(.PickSize(1))
+        b.make()
+        b.take(.Tick)
+        assert b.app.session.bytes > 0
+        assert !std.sys.Fs.exists("/a.gif")?
+        assert !std.sys.Fs.exists("/b.gif")?
+    }
+}
+
+test "a recording that fails halfway still opens the editor" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.take(.Record)
+        ScreenControl.fail_recording()
+        b.take(.Tick)
+        assert b.app.session.stage == .Editing
+    }
+}

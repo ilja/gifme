@@ -9,10 +9,11 @@ priv const STRIP_SCALE: f32 = 2.0
 @derive(Eq, Copy)
 priv struct Shot { frame: u64, size: PixelSize, colors: u64 }
 
-@derive(Copy)
 pub struct Screening {
     /// None when the window is new.
     priv shot: Option<Shot> = .None
+    /// Room for one frame of the recording.
+    priv source: image.Image = image.Image { w: 0, h: 0, pixels: [] }
 }
 
 /// A new window has no pictures yet.
@@ -23,8 +24,8 @@ pub fn Screening.show(mut p: Screening, mut window: ui.Window, s: Session, times
     let shot = Shot { frame: frame_at(times, s.source_time()), size: PixelSize { w: s.gif_width(), h: s.gif_height() }, colors: if gif is .Some(_) { number } else { 0 } }
     if p.shot == .Some(shot) { return false }
     if p.shot is .None { show_strip(mut window, s, times) }
-    let source = image.Image { w: s.source.w, h: s.source.h, pixels: Vec.filled(s.source.w.to_u64() * s.source.h.to_u64() * 4, 0u8) }
-    let .Some(small) = picture(shot.frame, mut source, shot.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }) else { return false }
+if p.source.w != s.source.w || p.source.h != s.source.h { p.source = image.Image { w: s.source.w, h: s.source.h, pixels: Vec.filled(s.source.w.to_u64() * s.source.h.to_u64() * 4, 0u8) } }
+    let .Some(small) = picture(shot.frame, mut p.source, shot.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }) else { return false }
     if std.mem.take(mut gif) is .Some(made) {
         made.palette.recolor(mut small.pixels)
         gif = .Some(move made)

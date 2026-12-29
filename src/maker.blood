@@ -33,13 +33,18 @@ pub fn Workshop.give_up(w: Workshop) { let _ = w.wanted.with({ n => n.fetch_add(
 
 priv fn is_wanted(wanted: std.sync.Shared<std.sync.Atomic<u64>>, job: Job) -> bool { wanted.with({ n => n.load(.Acquire) }) == job.number }
 
+/// Makes the GIF of one job, unless it is given up.
+priv fn make_one(job: Job, made: std.sync.Sink<Made>, wanted: std.sync.Shared<std.sync.Atomic<u64>>) needs { Capture } {
+    if !is_wanted(wanted, job) { return }
+    let gif = render_gif(job.steps, job.source, job.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => is_wanted(wanted, job) })
+    if !is_wanted(wanted, job) { return }
+    let _ = made.try_send(Made { number: job.number, gif: move gif })
+}
+
 /// Works until there can be no more jobs.
 pub fn make_gifs(jobs: std.sync.Channel<Job>, made: std.sync.Sink<Made>, wanted: std.sync.Shared<std.sync.Atomic<u64>>) needs { Capture } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed => return }
-        if !is_wanted(wanted, job) { continue }
-        let gif = render_gif(job.steps, job.source, job.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => is_wanted(wanted, job) })
-        if !is_wanted(wanted, job) { continue }
-        let _ = made.try_send(Made { number: job.number, gif: move gif })
+        make_one(job, made, wanted)
     }
 }

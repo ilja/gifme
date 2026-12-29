@@ -119,3 +119,33 @@ test "the preview has the pixels of the GIF" {
         assert small.pixels[i * 4 + 2] == reader.frame().pixels[i * 4]
     }
 }
+
+/// Red lines of one pixel, all in odd columns.
+priv fn odd_lines(frame: u64, mut pixels: [u8]) -> bool {
+    for i in 0..pixels.len() / 4 {
+        pixels[i * 4] = 30
+        pixels[i * 4 + 1] = 30
+        pixels[i * 4 + 2] = if i % 640 % 40 == 1 { 230 } else { 30 }
+        pixels[i * 4 + 3] = 255
+    }
+    true
+}
+
+test "thin lines keep their color when not all pixels are counted" {
+    let size = PixelSize { w: 640, h: 400 }
+    let steps: Vec<Step> = []
+    for frame in 0..30u64 { steps.push(Step { frame, delay: 6 }) }
+    let bytes = bytes_of(steps, size, size, odd_lines)
+    let reader = image.gif_open(bytes, image.Caps.default())?
+    assert image.gif_next(bytes, mut reader)? is .Some(_)
+    assert reader.frame().pixels[4] == 230
+}
+
+test "one pixel among millions keeps its color" {
+    let census = Census.new()
+    let ground: Vec<u8> = Vec.filled(4_000_000, 254u8)
+    census.see(ground, 1)
+    census.see([254, 254, 250, 255], 1)
+    let palette = Palette.of(census)
+    assert palette.len() == 2
+}
