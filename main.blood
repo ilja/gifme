@@ -1,0 +1,261 @@
+/// The `gifme` command:
+///
+///     gifme
+///     gifme --record X,Y,W,H SECONDS OUT.gif
+///
+/// `--record` shows no window. It records that part of the screen, in points from the bottom left of the first screen.
+namespace gifme
+
+/// The window with the hole, as `ui` has no such window. `native/viewfinder_mac.m` implements it.
+pub extern service Viewfinder {
+    /// Opens the hole in the window with this title, `edges` from its left, top, right and bottom. Locked it cannot move or change size.
+    fn open(title: [u8], edges: [f32], locked: u32) = "gifme_viewfinder_open"
+    /// Writes `x` and `y` of the bottom left of the window.
+    fn place(mut place: [f32]) = "gifme_viewfinder_place"
+    fn move_along(began: u32) = "gifme_viewfinder_move"
+    fn size(began: u32) = "gifme_viewfinder_size"
+}
+
+priv const VIEWFINDER_TITLE: str = "Gifme"
+priv const TICK_MILLIS: i64 = 16
+/// No tick counts for longer. The first one after a rest comes late.
+priv const LONGEST_TICK: f32 = 0.1
+
+/// What the program does around the session: it reads the clock, records, asks for GIFs and saves them.
+priv struct App {
+    session: Session = Session {}
+    /// What windows may use of the screen.
+    room: Region = Region { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    ticked_at: u64 = 0
+    /// When each frame of the recording came.
+    times: Vec<f32> = []
+    /// What the GIF was last asked for, and under which number.
+    steps: Vec<Step> = []
+    size: PixelSize = PixelSize { w: 0, h: 0 }
+    asked: u64 = 0
+    /// The last GIF that was made, and its number.
+    gif: Option<Gif> = .None
+    made: u64 = 0
+    /// Where the GIF goes as soon as it is made.
+    save_to: Option<str> = .None
+}
+
+/// The area where the window is now.
+priv fn placed(area: Region) -> Region needs { Viewfinder } {
+    let place: [f32; 2] = [area.x - CHROME_SIDE, area.y - CHROME_BOTTOM]
+    Viewfinder.place(mut place)
+    Region { x: place[0] + CHROME_SIDE, y: place[1] + CHROME_BOTTOM, ..area }
+}
+
+/// The size of the window around an area of this size.
+priv fn around(w: f32, h: f32) -> ui.Size { ui.Size.new(w + 2.0 * CHROME_SIDE, h + CHROME_TOP + CHROME_BOTTOM) }
+
+priv fn App.take(mut a: App, msg: Msg, shop: Workshop) needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, ui.desktop.Host } {
+    if msg is .MoveWindow { began } { return Viewfinder.move_along(if began { 1 } else { 0 }) }
+    if msg is .SizeWindow { began } { return Viewfinder.size(if began { 1 } else { 0 }) }
+    if msg is .Tick { a.pass_time(shop) } else { a.session.take(msg) }
+    match msg {
+        .Record => {
+            a.session.area = placed(a.session.area)
+            let area = a.session.area
+            shop.give_up()
+            Capture.start(area.x, area.y, area.w, area.h)
+        }
+        .Stop => a.stop_recording()
+        .Discard => shop.give_up()
+        .Save => a.ask_where_to_save()
+        _ => {}
+    }
+    a.make_gif(shop)
+}
+
+priv fn App.needs_ticks(a: App) -> bool { a.session.stage == .Recording || (a.session.stage == .Editing && (a.session.playing || a.session.making)) }
+
+priv fn App.pass_time(mut a: App, shop: Workshop) needs { Capture, std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    a.session.advance(((now - a.ticked_at).to_f32() / 1_000_000_000.0).min(LONGEST_TICK))
+    a.ticked_at = now
+    if a.session.stage == .Recording {
+        a.session.recorded = Capture.seconds()
+        if Capture.status() == CAPTURE_FAILED || a.session.recorded >= LONGEST_RECORDING { a.stop_recording() }
+    }
+    loop {
+        let news = shop.made.try_recv()
+        match move news {
+            .Ok(made) => a.receive(move made)
+            .Err(_) => break
+        }
+    }
+}
+
+priv fn App.receive(mut a: App, move made: Made) needs { std.sys.Fs } {
+    if made.number != a.asked { return }
+    a.made = made.number
+    a.gif = move made.gif
+    a.session.making = false
+    a.session.bytes = if a.gif is .Some(gif) { gif.bytes.len() } else { 0 }
+    if a.gif is .None { a.session.notice = "The recording could not be read." }
+    a.save_when_made()
+}
+
+/// Opens the editor when there is something to edit.
+priv fn App.stop_recording(mut a: App) needs { Capture } {
+    Capture.stop()
+    a.times = capture_times()
+    if a.times.is_empty() {
+        let reason = if Capture.status() == CAPTURE_FAILED { capture_fault() } else { "Nothing was recorded." }
+        return a.session.start_over(reason)
+    }
+    a.steps = []
+    a.gif = .None
+    a.session.finish_recording(Capture.seconds().min(LONGEST_RECORDING), capture_size())
+}
+
+/// Asks for a new GIF when it would differ from the last one.
+priv fn App.make_gif(mut a: App, shop: Workshop) {
+    let s = a.session
+    if s.stage != .Editing { return }
+    let size = PixelSize { w: s.gif_width(), h: s.gif_height() }
+    let steps = s.steps(a.times)
+    if steps == a.steps && size == a.size { return }
+    a.asked = shop.ask(steps, s.source, size)
+    a.steps = move steps
+    a.size = size
+    a.session.making = true
+}
+
+priv fn App.ask_where_to_save(mut a: App) needs { Capture, std.sys.Fs, ui.desktop.Host } {
+    let options = ui.desktop.SaveFileOptions { title: .Some("Save the GIF"), default_name: .Some(new_file_name()), allowed_extensions: ["gif"] }
+    let chosen = ui.desktop.save_file(options) catch {
+        error => {
+            a.session.notice = "The GIF is not saved: $error."
+            return
+        }
+    }
+    if chosen is .None { return }
+    a.save_to = chosen
+    a.session.notice = "Saving…"
+    a.save_when_made()
+}
+
+priv fn App.save_when_made(mut a: App) needs { std.sys.Fs } {
+    if a.session.making { return }
+    let .Some(gif) = a.gif else { return }
+    let .Some(path) = std.mem.take(mut a.save_to) else { return }
+    let folders = path.split("/")
+    a.session.notice = "Saved ${folders[folders.len() - 1]}"
+    std.sys.Fs.write(path, gif.bytes) catch { std.sys.IoError { .. } => a.session.notice = "The GIF cannot be written there." }
+}
+
+priv fn refuse(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("gifme: $reason")
+    2
+}
+
+/// The part of the screen that windows may use. A window that never shows finds it.
+priv fn screen_room() -> Option<Region> needs { ui.WindowHost } {
+    let probe = ui.Window.open(100.0, 100.0, "Gifme probe", .Dark, .Standard { start_hidden: true })
+    if !probe.is_open() { return .None }
+    defer probe.close()
+    let screen = probe.window_display() ?? return .None
+    let room = std.simd.f32x4.to_array(screen.visible)
+    .Some(Region { x: room[0], y: room[1], w: room[2], h: room[3] })
+}
+
+/// An area of the same size in the middle of the room.
+priv fn in_middle(area: Region, room: Region) -> Region { Region { x: (room.x + (room.w - area.w) / 2.0).round(), y: (room.y + (room.h - area.h) / 2.0).round(), ..area } }
+
+/// While the area is chosen or recorded there is the viewfinder, and after that only the editor.
+priv fn declare_windows(a: App, mut shell: ui.app.Shell<Pane, Msg>) {
+    let s = a.session
+    // The clock belongs to no window, as it goes on when one takes the place of the other.
+    if a.needs_ticks() { shell.every("tick", std.time.millis(TICK_MILLIS), .Tick) }
+    if s.stage == .Editing {
+        let size = editor_size(s.source, a.room.w, a.room.h)
+        shell.window_with(.Editor, "Gifme editor", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size.new(EDITOR_W, EDITOR_H)) } })
+        return shell.on_close(.Discard)
+    }
+    let origin = ui.app.Point.new(s.area.x - CHROME_SIDE, s.area.y - CHROME_BOTTOM)
+    shell.window_with(.Viewfinder, VIEWFINDER_TITLE, ui.app.WindowSpec { kind: .Standard { initial_size: around(s.area.w, s.area.h), initial_origin: .Some(origin), min: .Some(around(LEAST_AREA_W, LEAST_AREA_H)) } })
+    shell.on_change { info => .Sized { w: info.w - 2.0 * CHROME_SIDE, h: info.h - CHROME_TOP - CHROME_BOTTOM } }
+}
+
+priv fn run_windows(shop: Workshop) -> u8 needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+    let room = screen_room() ?? Region { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 }
+    let app = App { session: Session { area: in_middle(Session {}.area, room) }, room }
+    let screening = Screening {}
+    let runner = ui.app.Runner.open<Pane, Msg>()
+    defer runner.close()
+    loop {
+        let goes_on = runner.next(mut app, { a, mut shell => declare_windows(a, mut shell) }, { pane, a, mut v => draw(pane, a.session, mut v) }) { mut a, move msg, mut _cmds => a.take(msg, shop) }
+        if runner.has_open_error(.Viewfinder) || runner.has_open_error(.Editor) { return refuse("the window could not be opened") }
+        if !goes_on { return 0 }
+        if app.session.stage == .Editing {
+            let news = false
+            let _ = runner.with_window(.Editor, { mut window => news = screening.show(mut window, app.session, app.times, mut app.gif, app.made) })
+            if news { runner.invalidate(.Editor) }
+        } else {
+            screening.clear()
+            Viewfinder.open(VIEWFINDER_TITLE, [CHROME_SIDE, CHROME_TOP, CHROME_SIDE, CHROME_BOTTOM], if app.session.stage == .Recording { 1 } else { 0 })
+        }
+    }
+}
+
+/// The windows on this thread, and the maker on another.
+priv fn run_program() -> u8 needs { Capture, Viewfinder, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let made: std.sync.Channel<Made> = std.sync.Channel.new(0)
+    let done = made.sink()
+    let wanted = std.sync.Shared.new_atomic<u64>(0)
+    let shop = Workshop { jobs: jobs.sink(), made: move made, wanted: wanted.share() }
+    let code: u8 = 0
+    scope {
+        let maker = fork { make_gifs(jobs, done, wanted) }
+        code = run_windows(shop)
+        Capture.stop()
+        shop.give_up()
+        Workshop.close(move shop)
+        std.tasks.Task.join_ok(move maker)
+    }
+    std.sync.Sink.release(move done)
+    std.sync.Channel.release(move jobs)
+    std.sync.Shared.release_atomic(move wanted)
+    code
+}
+
+/// Records without a window, and writes the GIF with the choices that the editor starts with.
+priv fn record_file(area: Region, seconds: f32, path: str) -> u8 needs { Capture, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    Capture.start(area.x, area.y, area.w, area.h)
+    while Capture.seconds() < seconds && Capture.status() != CAPTURE_FAILED { std.tasks.sleep(std.time.millis(TICK_MILLIS)) catch { std.tasks.Cancelled => break } }
+    Capture.stop()
+    let times = capture_times()
+    if times.is_empty() { return refuse(capture_fault()) }
+    let s = Session {}
+    s.finish_recording(Capture.seconds(), capture_size())
+    let began = std.sys.Clock.now()
+    let .Some(gif) = render_gif(s.steps(times), s.source, s.source, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true }) else { return refuse("the recording could not be read") }
+    let millis = (std.sys.Clock.now() - began) / 1_000_000
+    std.sys.Fs.write(path, gif.bytes) catch { std.sys.IoError { .. } => return refuse("$path cannot be written") }
+    std.sys.Stdio.eprintln("${times.len()} frames in ${seconds_text(s.recorded)}, ${gif.bytes.len()} bytes made in $millis ms")
+    0
+}
+
+/// Reads `X,Y,W,H`.
+priv fn read_area(text: str) -> Option<Region> {
+    let numbers: Vec<f32> = []
+    for word in text.split(",") { numbers.push((std.num.parse_f64(word) ?? return .None).to_f32()) }
+    if numbers.len() != 4 || numbers[2] < 1.0 || numbers[3] < 1.0 { return .None }
+    .Some(Region { x: numbers[0], y: numbers[1], w: numbers[2], h: numbers[3] })
+}
+
+pub fn main() -> u8 {
+    provide { Capture, Viewfinder, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, ui.desktop.DesktopSys } {
+        let args = std.os.args()
+        if args.is_empty() { return run_program() }
+        if args.len() == 4 && args[0] == "--record" && read_area(args[1]) is .Some(area) {
+            let seconds = std.num.parse_f64(args[2]) ?? 0.0
+            if seconds > 0.0 { return record_file(area, seconds.to_f32().min(LONGEST_RECORDING), args[3]) }
+        }
+        refuse("usage: gifme [--record X,Y,W,H SECONDS OUT.gif]")
+    }
+}

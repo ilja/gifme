@@ -1,0 +1,211 @@
+/// What the user is doing, as plain data. Nothing here draws or reads a clock.
+namespace gifme
+
+/// A recording stops by itself after so many seconds.
+pub const LONGEST_RECORDING: f32 = 60.0
+pub const SHORTEST_CLIP: f32 = 0.4
+pub const LEAST_AREA_W: f32 = 260.0
+pub const LEAST_AREA_H: f32 = 120.0
+/// How near a trim handle the pointer must be to take it, as a part of the timeline.
+priv const HANDLE_REACH: f32 = 0.025
+
+@derive(Eq, Show, Copy)
+pub enum Stage { Choosing, Recording, Editing }
+
+@derive(Eq, Show, Copy)
+pub enum Loop { Forward, Reverse, PingPong }
+
+@derive(Eq, Show, Copy)
+pub enum Grip { Start, End, Playhead }
+
+/// The part of the screen to record, in points. As macOS has it, `x` and `y` are its bottom left and `y` goes up.
+@derive(Eq, Show, Copy)
+pub struct Region { x: f32, y: f32, w: f32, h: f32 }
+
+pub const LOOPS: [Loop; 3] = [.Forward, .Reverse, .PingPong]
+pub const SIZES: [u32; 4] = [100, 75, 50, 33]
+pub const RATES: [u32; 4] = [10, 15, 25, 50]
+
+@derive(Eq, Copy)
+pub enum Msg {
+    Record
+    Stop
+    Discard
+    Tick
+    /// A press on what can only be dragged.
+    Nothing
+    /// The bar is dragged, which moves the window.
+    MoveWindow { began: bool }
+    /// The corner is dragged, which sizes the window.
+    SizeWindow { began: bool }
+    /// The area to record has a new size.
+    Sized { w: f32, h: f32 }
+    PlayOrPause
+    Timeline { began: bool, at: f32 }
+    Speed(f32)
+    PickLoop(u64)
+    PickSize(u64)
+    PickRate(u64)
+    Save
+}
+
+pub struct Session {
+    stage: Stage = .Choosing
+    area: Region = Region { x: 0.0, y: 0.0, w: 640.0, h: 400.0 }
+    recorded: f32 = 0.0
+    start: f32 = 0.0
+    end: f32 = 0.0
+    /// Seconds that the finished GIF has played.
+    played: f32 = 0.0
+    playing: bool = false
+    grip: Grip = .Playhead
+    speed: f32 = 1.0
+    loop_ix: u64 = 0
+    size_ix: u64 = 0
+    rate_ix: u64 = 1
+    /// The size of the recording.
+    source: PixelSize = PixelSize { w: 1, h: 1 }
+    /// Bytes of the GIF as it was last made. Zero when there is none yet.
+    bytes: u64 = 0
+    /// The GIF is being made anew, so `bytes` is of the one before.
+    making: bool = false
+    /// What went wrong, or where the GIF is saved.
+    notice: str = ""
+}
+
+pub fn Session.is_moving(s: Session) -> bool { s.stage == .Recording || (s.stage == .Editing && s.playing) }
+
+/// Seconds of one pass in one direction, at the chosen speed.
+priv fn pass_seconds(s: Session) -> f32 { (s.end - s.start) / s.speed }
+
+/// Seconds of the finished GIF.
+pub fn Session.gif_seconds(s: Session) -> f32 { if LOOPS[s.loop_ix] == .PingPong { pass_seconds(s) * 2.0 } else { pass_seconds(s) } }
+
+/// The moment of the recording that the GIF shows after it played for so many seconds.
+priv fn Session.moment(s: Session, played: f32) -> f32 {
+    let into = played * s.speed
+    let length = s.end - s.start
+    match LOOPS[s.loop_ix] {
+        .Forward => s.start + into.min(length)
+        .Reverse => s.end - into.min(length)
+        .PingPong => if into <= length { s.start + into } else { s.end - (into - length).min(length) }
+    }
+}
+
+/// The moment that shows now. It steps at the chosen frame rate, so the preview is as choppy as the GIF.
+pub fn Session.source_time(s: Session) -> f32 {
+    let rate = RATES[s.rate_ix].to_f32()
+    s.moment((s.played * rate + 0.001).floor() / rate)
+}
+
+/// The last of the `times` that is not after `time`.
+pub fn frame_at(times: [f32], time: f32) -> u64 {
+    let low: u64 = 0
+    let high = times.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if times[middle] <= time { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The pictures of the GIF, from when each frame came.
+pub fn Session.steps(s: Session, times: [f32]) -> Vec<Step> {
+    let rate = RATES[s.rate_ix]
+    let steps: Vec<Step> = []
+    for i in 0..s.gif_frames() {
+        let frame = frame_at(times, s.moment(i.to_f32() / rate.to_f32()))
+        // Counted from the start, so that what is lost by rounding does not add up.
+        let delay = (i + 1) * 100 / rate - i * 100 / rate
+        let last = steps.len()
+        if last > 0 && steps[last - 1].frame == frame { steps[last - 1].delay += delay } else { steps.push(Step { frame, delay }) }
+    }
+    steps
+}
+
+pub fn Session.gif_width(s: Session) -> u32 { std.num.max<u32>((s.source.w.to_f32() * SIZES[s.size_ix].to_f32() / 100.0).round().to_u32(), 1) }
+pub fn Session.gif_height(s: Session) -> u32 { std.num.max<u32>((s.source.h.to_f32() * SIZES[s.size_ix].to_f32() / 100.0).round().to_u32(), 1) }
+pub fn Session.gif_frames(s: Session) -> u32 { std.num.max<u32>((s.gif_seconds() * RATES[s.rate_ix].to_f32()).round().to_u32(), 1) }
+
+/// Lets the preview play on.
+pub fn Session.advance(mut s: Session, seconds: f32) {
+    if s.stage != .Editing || !s.playing { return }
+    s.played += seconds
+    let length = s.gif_seconds()
+    while s.played >= length { s.played -= length }
+}
+
+/// Back to the viewfinder. The choices stay for the next recording.
+pub fn Session.start_over(mut s: Session, notice: str) {
+    s.stage = .Choosing
+    s.recorded = 0.0
+    s.playing = false
+    s.bytes = 0
+    s.making = false
+    s.notice = notice.clone()
+}
+
+/// Opens the editor on a recording of `seconds`.
+pub fn Session.finish_recording(mut s: Session, seconds: f32, source: PixelSize) {
+    s.stage = .Editing
+    s.recorded = seconds.max(SHORTEST_CLIP)
+    s.start = 0.0
+    s.end = s.recorded
+    s.played = 0.0
+    s.playing = true
+    s.source = source
+    s.notice = ""
+}
+
+/// Takes hold of what is under the pointer on the timeline, or moves what is held. `at` goes from 0 to 1.
+priv fn drag_timeline(mut s: Session, began: bool, at: f32) {
+    let time = at * s.recorded
+    if began {
+        let from_start = (at - s.start / s.recorded).abs()
+        let from_end = (at - s.end / s.recorded).abs()
+        s.grip = if from_start.min(from_end) > HANDLE_REACH { .Playhead } else if from_start <= from_end { .Start } else { .End }
+        s.playing = false
+    }
+    match s.grip {
+        .Start => {
+            s.start = time.min(s.end - SHORTEST_CLIP).max(0.0)
+            s.played = 0.0
+        }
+        .End => {
+            s.end = time.max(s.start + SHORTEST_CLIP).min(s.recorded)
+            s.played = 0.0
+        }
+        .Playhead => {
+            let inside = time.max(s.start).min(s.end)
+            s.played = (if LOOPS[s.loop_ix] == .Reverse { s.end - inside } else { inside - s.start }) / s.speed
+        }
+    }
+}
+
+pub fn Session.take(mut s: Session, msg: Msg) {
+    if !(msg is .Tick | .Sized { .. }) { s.notice = "" }
+    match msg {
+        .Record => {
+            s.stage = .Recording
+            s.recorded = 0.0
+        }
+        .Discard => s.start_over("")
+        .Tick | .Nothing | .MoveWindow { .. } | .SizeWindow { .. } | .Stop | .Save => {}
+        .Sized { w, h } => {
+            s.area.w = w
+            s.area.h = h
+        }
+        .PlayOrPause => s.playing = !s.playing
+        .Timeline { began, at } => drag_timeline(mut s, began, at)
+        .Speed(speed) => {
+            s.speed = speed
+            s.played = 0.0
+        }
+        .PickLoop(ix) => {
+            s.loop_ix = ix
+            s.played = 0.0
+        }
+        .PickSize(ix) => s.size_ix = ix
+        .PickRate(ix) => s.rate_ix = ix
+    }
+}

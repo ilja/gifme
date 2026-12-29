@@ -1,0 +1,45 @@
+/// Makes GIFs on a thread of its own, so the size is known while the user still changes things.
+namespace gifme
+
+pub struct Job { number: u64, steps: Vec<Step>, source: PixelSize, size: PixelSize }
+
+/// There is no GIF when the recording could not be read.
+pub struct Made { number: u64, gif: Option<Gif> }
+
+/// The end of the maker that the windows hold. The maker stops when this closes.
+pub linear struct Workshop {
+    jobs: std.sync.Sink<Job>
+    made: std.sync.Channel<Made>
+    /// The number of the last job. All before it are given up.
+    wanted: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+pub fn Workshop.close(move w: Workshop) {
+    let Workshop { jobs, made, wanted } = move w
+    std.sync.Sink.release(move jobs)
+    std.sync.Channel.release(move made)
+    std.sync.Shared.release_atomic(move wanted)
+}
+
+/// Asks for a GIF and gives up the one before.
+pub fn Workshop.ask(w: Workshop, steps: Vec<Step>, source: PixelSize, size: PixelSize) -> u64 {
+    let number = w.wanted.with({ n => n.fetch_add(1, .AcqRel) }) + 1
+    let _ = w.jobs.try_send(Job { number, steps: steps.clone(), source, size })
+    number
+}
+
+/// Gives up what is being made.
+pub fn Workshop.give_up(w: Workshop) { let _ = w.wanted.with({ n => n.fetch_add(1, .AcqRel) }) }
+
+priv fn is_wanted(wanted: std.sync.Shared<std.sync.Atomic<u64>>, job: Job) -> bool { wanted.with({ n => n.load(.Acquire) }) == job.number }
+
+/// Works until there can be no more jobs.
+pub fn make_gifs(jobs: std.sync.Channel<Job>, made: std.sync.Sink<Made>, wanted: std.sync.Shared<std.sync.Atomic<u64>>) needs { Capture } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed => return }
+        if !is_wanted(wanted, job) { continue }
+        let gif = render_gif(job.steps, job.source, job.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => is_wanted(wanted, job) })
+        if !is_wanted(wanted, job) { continue }
+        let _ = made.try_send(Made { number: job.number, gif: move gif })
+    }
+}

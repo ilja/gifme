@@ -1,0 +1,179 @@
+/// Writes an animated GIF that repeats for ever. After the first picture only the part that changed is written.
+namespace gifme
+
+priv const MOST_CODES: u32 = 4096
+priv const SLOTS: u64 = 16384
+
+pub struct GifWriter {
+    priv out: Vec<u8>
+    priv w: u64
+    priv h: u64
+    /// Bits of one color index.
+    priv bits: u32
+    /// The index that leaves a pixel as it was.
+    priv same: u8
+    /// The picture that shows now.
+    priv shown: Vec<u8>
+    priv patch: Vec<u8>
+    /// Where the delay of the last picture is, and how long it is.
+    priv delay_at: u64
+    priv delay: u32
+    priv packer: Packer
+}
+
+priv fn push_u16(mut out: Vec<u8>, value: u64) {
+    out.push((value & 255).to_u8())
+    out.push((value >> 8 & 255).to_u8())
+}
+
+pub fn GifWriter.new(w: u32, h: u32, palette: Palette) -> GifWriter {
+    let bits: u32 = 2
+    while (1u64 << bits.to_u64()) < palette.len() + 1 { bits += 1 }
+    let out: Vec<u8> = []
+    out.push_bytes(b"GIF89a")
+    push_u16(mut out, w.to_u64())
+    push_u16(mut out, h.to_u64())
+    out.push((0xf0 | (bits - 1)).to_u8())
+    out.push(0)
+    out.push(0)
+    out.push_bytes(palette.colors)
+    for _ in palette.colors.len()..3 * (1u64 << bits.to_u64()) { out.push(0) }
+    out.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+    GifWriter { out, w: w.to_u64(), h: h.to_u64(), bits, same: palette.len().to_u8(), shown: [], patch: [], delay_at: 0, delay: 0, packer: Packer.new() }
+}
+
+/// The least rectangle with all changes, as left, top, right and bottom. None when nothing changed.
+priv fn GifWriter.changed(g: GifWriter, picture: [u8]) -> Option<(u64, u64, u64, u64)> {
+    let left = g.w
+    let right: u64 = 0
+    let top = g.h
+    let bottom: u64 = 0
+    for y in 0..g.h {
+        let row = y * g.w
+        if picture[row..row + g.w] == g.shown.view_of()[row..row + g.w] { continue }
+        if top == g.h { top = y }
+        bottom = y + 1
+        let x: u64 = 0
+        while picture[row + x] == g.shown[row + x] { x += 1 }
+        left = std.num.min(left, x)
+        let end = g.w
+        while picture[row + end - 1] == g.shown[row + end - 1] { end -= 1 }
+        right = std.num.max(right, end)
+    }
+    if bottom == 0 { .None } else { .Some((left, top, right, bottom)) }
+}
+
+/// Adds a picture of color indices that shows for `delay` hundredths of a second.
+pub fn GifWriter.add(mut g: GifWriter, picture: [u8], delay: u32) {
+    let first = g.shown.is_empty()
+    let area = if first { Option<(u64, u64, u64, u64)>.Some((0, 0, g.w, g.h)) } else { g.changed(picture) }
+    let .Some((left, top, right, bottom)) = area else {
+        g.delay += delay
+        g.out[g.delay_at] = (g.delay & 255).to_u8()
+        g.out[g.delay_at + 1] = (g.delay >> 8 & 255).to_u8()
+        return
+    }
+    g.patch.clear()
+    if first {
+        g.patch.push_bytes(picture)
+        g.shown = picture.to_vec()
+    } else {
+        for y in top..bottom {
+            for x in left..right {
+                let at = y * g.w + x
+                g.patch.push(if picture[at] == g.shown[at] { g.same } else { picture[at] })
+                g.shown[at] = picture[at]
+            }
+        }
+    }
+    // Keep what is there, and the last index is see-through.
+    g.out.push_bytes(b"\x21\xf9\x04\x05")
+    g.delay_at = g.out.len()
+    g.delay = delay
+    push_u16(mut g.out, delay.to_u64())
+    g.out.push(g.same)
+    g.out.push(0)
+    g.out.push(0x2c)
+    push_u16(mut g.out, left)
+    push_u16(mut g.out, top)
+    push_u16(mut g.out, right - left)
+    push_u16(mut g.out, bottom - top)
+    g.out.push(0)
+    g.packer.pack(g.patch, g.bits, mut g.out)
+}
+
+pub fn GifWriter.finish(move g: GifWriter) -> Vec<u8> {
+    g.out.push(0x3b)
+    std.mem.take(mut g.out)
+}
+
+/// The compression of GIF: LZW, with codes that grow from `bits + 1` to 12 bits.
+priv struct Packer {
+    /// The code of each known run, found by the code before it and its last index.
+    slots: Vec<u32>
+    bytes: Vec<u8>
+    held: u32
+    held_bits: u32
+}
+
+priv fn Packer.new() -> Packer { Packer { slots: Vec.filled(SLOTS, 0u32), bytes: [], held: 0, held_bits: 0 } }
+
+priv fn Packer.emit(mut p: Packer, code: u32, width: u32) {
+    p.held |= code << p.held_bits
+    p.held_bits += width
+    while p.held_bits >= 8 {
+        p.bytes.push((p.held & 255).to_u8())
+        p.held >>= 8
+        p.held_bits -= 8
+    }
+}
+
+priv fn Packer.pack(mut p: Packer, indices: [u8], bits: u32, mut out: Vec<u8>) {
+    let clear = 1u32 << bits
+    let end = clear + 1
+    let width = bits + 1
+    let next = end + 1
+    p.bytes.clear()
+    p.held = 0
+    p.held_bits = 0
+    for slot in mut p.slots { slot = 0 }
+    p.emit(clear, width)
+    let run = indices[0].to_u32()
+    for i in 1..indices.len() {
+        let index = indices[i].to_u32()
+        // A slot holds the run in its upper 20 bits and its code in the lower 12. No code is zero.
+        let key = run << 8 | index
+        let at = (key.wrapping_mul(0x9e37_79b1) >> 18).to_u64()
+        while p.slots[at] != 0 && p.slots[at] >> 12 != key { at = (at + 1) % SLOTS }
+        if p.slots[at] != 0 {
+            run = p.slots[at] & 4095
+            continue
+        }
+        p.emit(run, width)
+        if next < MOST_CODES {
+            p.slots[at] = key << 12 | next
+            // The reader learns this run one code later.
+            if next == 1u32 << width && width < 12 { width += 1 }
+            next += 1
+        } else {
+            p.emit(clear, width)
+            for slot in mut p.slots { slot = 0 }
+            width = bits + 1
+            next = end + 1
+        }
+        run = index
+    }
+    p.emit(run, width)
+    if next == 1u32 << width && width < 12 { width += 1 }
+    p.emit(end, width)
+    if p.held_bits > 0 { p.bytes.push((p.held & 255).to_u8()) }
+    out.push(bits.to_u8())
+    let at: u64 = 0
+    while at < p.bytes.len() {
+        let to = std.num.min(at + 255, p.bytes.len())
+        out.push((to - at).to_u8())
+        out.push_bytes(p.bytes.view_of()[at..to])
+        at = to
+    }
+    out.push(0)
+}

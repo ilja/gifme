@@ -1,0 +1,167 @@
+namespace gifme
+
+priv fn editing() -> Session {
+    let s = Session {}
+    s.finish_recording(6.0, PixelSize { w: 640, h: 400 })
+    s
+}
+
+test "stopping opens the editor on all that was recorded" {
+    let s = editing()
+    assert s.stage == .Editing
+    assert s.playing
+    assert s.end == 6.0
+}
+
+test "recording again keeps the choices" {
+    let s = editing()
+    s.take(.PickSize(2))
+    s.take(.Discard)
+    assert s.stage == .Choosing
+    s.finish_recording(2.0, PixelSize { w: 640, h: 400 })
+    assert s.gif_width() == 320
+    assert s.end == 2.0
+}
+
+test "the trim handles never cross" {
+    let s = editing()
+    s.take(.Timeline { began: true, at: 0.0 })
+    s.take(.Timeline { began: false, at: 1.0 })
+    assert s.start == s.end - SHORTEST_CLIP
+    s.take(.Timeline { began: true, at: 1.0 })
+    s.take(.Timeline { began: false, at: 0.0 })
+    assert s.end >= s.start + SHORTEST_CLIP - 0.001
+}
+
+test "each loop goes through the recording its own way" {
+    let s = editing()
+    s.played = 1.0
+    assert s.source_time() == 1.0
+    s.loop_ix = 1
+    assert s.source_time() == 5.0
+    s.loop_ix = 2
+    s.played = 7.0
+    assert s.source_time() == 5.0
+    assert s.gif_seconds() == 12.0
+}
+
+/// A frame each tenth of a second.
+priv fn tenths(count: u64) -> Vec<f32> {
+    let times: Vec<f32> = []
+    for i in 0..count { times.push(i.to_f32() / 10.0) }
+    times
+}
+
+priv fn length_of(steps: [Step]) -> u32 {
+    let sum: u32 = 0
+    for step in steps { sum += step.delay }
+    sum
+}
+
+test "the pictures last as long as the GIF, at every rate, speed and loop" {
+    let times = tenths(60)
+    for rate in 0..RATES.len() {
+        for loop_ix in 0..LOOPS.len() {
+            for speed in [0.5f32, 1.0, 1.75, 3.0] {
+                let s = editing()
+                s.rate_ix = rate
+                s.loop_ix = loop_ix
+                s.speed = speed
+                assert (length_of(s.steps(times)).to_f32() / 100.0 - s.gif_seconds()).abs() <= 1.0 / RATES[rate].to_f32()
+            }
+        }
+    }
+}
+
+test "a still screen gives one long picture" {
+    let steps = editing().steps([0.0])
+    assert steps == [Step { frame: 0, delay: 600 }]
+}
+
+test "trimming and reverse choose the right frames" {
+    let s = editing()
+    s.start = 1.0
+    s.end = 2.0
+    s.rate_ix = 0
+    let forward = s.steps(tenths(60))
+    assert forward[0].frame == 10
+    assert forward[forward.len() - 1].frame == 19
+    s.loop_ix = 1
+    assert s.steps(tenths(60))[0].frame == 20
+}
+
+priv fn on(mut s: Session, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.take(msg)
+    move cmds
+}
+
+/// Opens the viewfinder without a window.
+priv fn viewfinder_scene(s: Session) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, around(s.area.w, s.area.h).w, around(s.area.w, s.area.h).h) }
+
+test "the bar records and stops by its buttons" {
+    let s = Session {}
+    let w = viewfinder_scene(s)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let bar = ui.key("window").child("bar").child("parts")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_viewfinder)
+    w.input_with(mut s, .Activate { id: bar.child("record") }, draw_viewfinder, on)
+    assert s.stage == .Recording
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_viewfinder)
+    let heard: Msg = .Nothing
+    w.input_with(mut heard, .Activate { id: bar.child("stop") }, { _, mut v => draw_viewfinder(s, mut v) }) { mut heard, move msg, move cmds =>
+        heard = msg
+        move cmds
+    }
+    assert heard == .Stop
+}
+
+priv struct Dragged { session: Session, last: Msg = .Nothing }
+
+/// What a press at this place in the bar asks for first.
+priv fn pressed(x: f32) -> Msg {
+    let d = Dragged { session: Session {} }
+    let w = viewfinder_scene(d.session)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw_viewfinder(d.session, mut v) })
+    let size = around(d.session.area.w, d.session.area.h)
+    w.input_with(mut d, .Down { x, y: size.h - CHROME_BOTTOM / 2.0 }, { d, mut v => draw_viewfinder(d.session, mut v) }) { mut d, move msg, move cmds =>
+        d.last = msg
+        move cmds
+    }
+    d.last
+}
+
+test "the bar moves the window, but not at its button or its corner" {
+    let right = around(Session {}.area.w, 0.0).w - CHROME_SIDE
+    assert pressed(right / 2.0) == .MoveWindow { began: true }
+    // On the text with the size.
+    assert pressed(CHROME_SIDE + 100.0) == .MoveWindow { began: true }
+    assert pressed(right - 14.0) == .SizeWindow { began: true }
+    assert pressed(CHROME_SIDE + 20.0) == .Nothing
+}
+
+test "the editor changes the frame rate by its buttons" {
+    let s = editing()
+    let w = ui.Scene.open<Msg>(256, EDITOR_W, EDITOR_H)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_editor)
+    let rate = ui.key("root").child("panel").child("choices").child("right").child("rate").child("pick").child("items").child("50")
+    w.input_with(mut s, .Activate { id: rate }, draw_editor, on)
+    assert RATES[s.rate_ix] == 50
+}
+
+test "the preview has the real size of the GIF, and shrinks only without room" {
+    let s = editing()
+    let size = editor_size(s.source, 3440.0, 1400.0)
+    assert preview_scale(s, size.w, size.h) == 1.0
+    s.source = PixelSize { w: 3000, h: 1000 }
+    let small = editor_size(s.source, 1500.0, 900.0)
+    assert small.w == 1500.0
+    assert preview_scale(s, small.w, small.h) < 0.5
+    s.take(.PickSize(3))
+    assert preview_scale(s, small.w, small.h) == 1.0
+}

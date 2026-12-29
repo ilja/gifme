@@ -1,0 +1,48 @@
+/// The recording of the screen. `native/capture_mac.m` makes it and keeps its frames.
+namespace gifme
+
+pub shareable extern service Capture {
+    /// Records this area from now on, in place of what was recorded before.
+    fn start(x: f32, y: f32, w: f32, h: f32) = "gifme_capture_start"
+    fn stop() = "gifme_capture_stop"
+    fn status() -> u32 = "gifme_capture_status"
+    fn fault(mut text: [u8]) -> u64 = "gifme_capture_fault"
+    /// Seconds from the first frame.
+    fn seconds() -> f32 = "gifme_capture_seconds"
+    /// The width in the upper 32 bits and the height in the lower.
+    fn size() -> u64 = "gifme_capture_size"
+    fn count() -> u64 = "gifme_capture_count"
+    fn time(frame: u64) -> f32 = "gifme_capture_time"
+    /// Writes a frame as BGRA, and answers zero when it cannot.
+    fn read(frame: u64, mut pixels: [u8]) -> u32 = "gifme_capture_read"
+    fn stamp(mut text: [u8]) -> u64 = "gifme_capture_stamp"
+}
+
+// As in `native/capture_mac.m`.
+pub const CAPTURE_FAILED: u32 = 3
+
+pub fn capture_size() -> PixelSize needs { Capture } {
+    let size = Capture.size()
+    PixelSize { w: (size >> 32).to_u32(), h: (size & 0xffff_ffff).to_u32() }
+}
+
+/// When each frame came, in seconds from the first.
+pub fn capture_times() -> Vec<f32> needs { Capture } {
+    let times: Vec<f32> = []
+    for frame in 0..Capture.count() { times.push(Capture.time(frame)) }
+    times
+}
+
+pub fn capture_fault() -> str needs { Capture } {
+    let text: [u8; 512] = [0; 512]
+    let length = Capture.fault(mut text)
+    std.bytes.to_str(text[0..length]) ?? "The screen cannot be recorded."
+}
+
+/// A name for a GIF that is made now.
+pub fn new_file_name() -> str needs { Capture } {
+    let text: [u8; 64] = [0; 64]
+    let length = Capture.stamp(mut text)
+    let stamp = std.bytes.to_str(text[0..length]) ?? ""
+    "Gifme $stamp.gif"
+}

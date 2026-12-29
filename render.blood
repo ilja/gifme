@@ -1,0 +1,49 @@
+/// Makes the GIF from the recording: which picture shows when, its size, its colors, its bytes.
+namespace gifme
+
+/// One picture of the GIF: a frame of the recording, for so many hundredths of a second.
+@derive(Eq, Show, Copy)
+pub struct Step { frame: u64, delay: u32 }
+
+@derive(Eq, Show, Copy)
+pub struct PixelSize { w: u32, h: u32 }
+
+/// The file, and the colors that it has.
+pub struct Gif { bytes: Vec<u8>, palette: Palette }
+
+/// The colors are chosen from so many pictures and pixels at most.
+priv const SEEN_PICTURES: u64 = 24
+priv const SEEN_PIXELS: u64 = 4_000_000
+
+/// Reads a frame as BGRA and makes it `size`.
+pub fn picture(frame: u64, mut source: image.Image, size: PixelSize, read: |u64, mut [u8]| -> bool) -> Option<image.Image> {
+    if !read(frame, mut source.pixels) { return .None }
+    // The order of the channels makes no difference to this.
+    .Some(image.resample(source, size.w, size.h, .Hamming) ?? return .None)
+}
+
+/// `read` writes a frame to its buffer. `goes_on` hears how much is done, from 0 to 1, and may stop the work; then there is no GIF.
+pub fn render_gif(steps: [Step], source_size: PixelSize, size: PixelSize, read: |u64, mut [u8]| -> bool, goes_on: |f32| -> bool) -> Option<Gif> {
+    if steps.is_empty() { return .None }
+    let pixels = source_size.w.to_u64() * source_size.h.to_u64()
+    let source = image.Image { w: source_size.w, h: source_size.h, pixels: Vec.filled(pixels * 4, 0u8) }
+    let census = Census.new()
+    let seen = std.num.min(steps.len(), SEEN_PICTURES)
+    let small = size.w.to_u64() * size.h.to_u64()
+    for i in 0..seen {
+        if !goes_on(0.0) { return .None }
+        let step = steps[i * (steps.len() - 1) / std.num.max(seen - 1, 1)]
+        let .Some(view_of_step) = picture(step.frame, mut source, size, read) else { return .None }
+        census.see(view_of_step.pixels, small * seen / SEEN_PIXELS + 1)
+    }
+    let palette = Palette.of(census)
+    let writer = GifWriter.new(size.w, size.h, palette)
+    let indices: Vec<u8> = Vec.filled(small, 0u8)
+    for i in 0..steps.len() {
+        if !goes_on(i.to_f32() / steps.len().to_f32()) { return .None }
+        let .Some(now) = picture(steps[i].frame, mut source, size, read) else { return .None }
+        palette.map(now.pixels, mut indices)
+        writer.add(indices, steps[i].delay)
+    }
+    .Some(Gif { bytes: GifWriter.finish(move writer), palette })
+}

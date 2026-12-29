@@ -1,0 +1,156 @@
+/// The colors of a GIF: at most 255, chosen by how often the recording has them, and one more that means "as it was".
+namespace gifme
+
+pub const MOST_COLORS: u64 = 255
+/// Shades are told apart by the highest 7 bits of each channel.
+priv const SHADES: u64 = 2_097_152
+
+priv fn shade_of(pixels: [u8], at: u64) -> u64 {
+    (pixels[at + 2] >> 1).to_u64() << 14 | (pixels[at + 1] >> 1).to_u64() << 7 | (pixels[at] >> 1).to_u64()
+}
+
+/// Counts the shades of the pictures it sees. Pixels are BGRA.
+pub struct Census {
+    counts: Vec<u32>
+    reds: Vec<u32>
+    greens: Vec<u32>
+    blues: Vec<u32>
+}
+
+pub fn Census.new() -> Census { Census { counts: Vec.filled(SHADES, 0u32), reds: Vec.filled(SHADES, 0u32), greens: Vec.filled(SHADES, 0u32), blues: Vec.filled(SHADES, 0u32) } }
+
+/// Looks at one in `stride` pixels.
+pub fn Census.see(mut c: Census, pixels: [u8], stride: u64) {
+    let at: u64 = 0
+    while at + 4 <= pixels.len() {
+        let shade = shade_of(pixels, at)
+        c.counts[shade] += 1
+        c.reds[shade] += pixels[at + 2].to_u32()
+        c.greens[shade] += pixels[at + 1].to_u32()
+        c.blues[shade] += pixels[at].to_u32()
+        at += 4 * stride
+    }
+}
+
+@derive(Copy)
+priv struct Shade { rgb: [f32; 3], count: f32 }
+
+/// A group of shades that becomes one color.
+@derive(Copy)
+priv struct Group { from: u64, to: u64, mean: [f32; 3], axis: u64, spread: f64 }
+
+priv fn group_of(shades: [Shade], from: u64, to: u64) -> Group {
+    let count: f64 = 0.0
+    let sums: [f64; 3] = [0.0; 3]
+    let squares: [f64; 3] = [0.0; 3]
+    for i in from..to {
+        let n = shades[i].count.to_f64()
+        count += n
+        for axis in 0..3u64 {
+            let value = shades[i].rgb[axis].to_f64()
+            sums[axis] += n * value
+            squares[axis] += n * value * value
+        }
+    }
+    let group = Group { from, to, mean: [0.0; 3], axis: 0, spread: 0.0 }
+    for axis in 0..3u64 {
+        group.mean[axis] = (sums[axis] / count).to_f32()
+        let spread = squares[axis] - sums[axis] * sums[axis] / count
+        if to - from > 1 && spread > group.spread {
+            group.spread = spread
+            group.axis = axis
+        }
+    }
+    group
+}
+
+/// Puts the shades of the group below its mean first, and answers where the others begin.
+priv fn part(mut shades: [Shade], group: Group) -> u64 {
+    let border = group.from
+    for i in group.from..group.to {
+        if shades[i].rgb[group.axis] <= group.mean[group.axis] {
+            let low = shades[i]
+            shades[i] = shades[border]
+            shades[border] = low
+            border += 1
+        }
+    }
+    border
+}
+
+pub struct Palette {
+    /// Red, green and blue in turn.
+    colors: Vec<u8>
+    /// For each shade one more than its color, or zero when nobody asked yet.
+    priv nearest: Vec<u16>
+}
+
+pub fn Palette.len(p: Palette) -> u64 { p.colors.len() / 3 }
+
+/// Splits the group with the largest spread until there are enough colors, or each has its own.
+pub fn Palette.of(c: Census) -> Palette {
+    let shades: Vec<Shade> = []
+    for shade in 0..SHADES {
+        if c.counts[shade] == 0 { continue }
+        let n = c.counts[shade].to_f32()
+        shades.push(Shade { rgb: [c.reds[shade].to_f32() / n, c.greens[shade].to_f32() / n, c.blues[shade].to_f32() / n], count: n })
+    }
+    let colors: Vec<u8> = []
+    if shades.is_empty() { return Palette { colors: [0, 0, 0], nearest: Vec.filled(SHADES, 0u16) } }
+    let groups: Vec<Group> = [group_of(shades, 0, shades.len())]
+    while groups.len() < MOST_COLORS {
+        let widest: u64 = 0
+        for i in 1..groups.len() { if groups[i].spread > groups[widest].spread { widest = i } }
+        let group = groups[widest]
+        if group.spread < 0.5 { break }
+        let border = part(mut shades, group)
+        if border == group.from || border == group.to {
+            // Rounding put all on one side, so they are as good as equal.
+            groups[widest].spread = 0.0
+            continue
+        }
+        groups[widest] = group_of(shades, group.from, border)
+        groups.push(group_of(shades, border, group.to))
+    }
+    for group in groups { for axis in 0..3u64 { colors.push(group.mean[axis].round().to_u8()) } }
+    Palette { colors, nearest: Vec.filled(SHADES, 0u16) }
+}
+
+priv fn Palette.search(p: Palette, red: i32, green: i32, blue: i32) -> u16 {
+    let best: u16 = 0
+    let least: i32 = 1_000_000
+    for i in 0..p.len() {
+        let dr = p.colors[i * 3].to_i32() - red
+        let dg = p.colors[i * 3 + 1].to_i32() - green
+        let db = p.colors[i * 3 + 2].to_i32() - blue
+        // The eye sees green best and blue least.
+        let far = 3 * dr * dr + 4 * dg * dg + 2 * db * db
+        if far < least {
+            least = far
+            best = i.to_u16()
+        }
+    }
+    best
+}
+
+/// Gives the pixels the colors that they have in the GIF. Pixels are BGRA.
+pub fn Palette.recolor(mut p: Palette, mut pixels: [u8]) {
+    let indices: Vec<u8> = Vec.filled(pixels.len() / 4, 0u8)
+    p.map(pixels, mut indices)
+    for i in 0..indices.len() {
+        let color = indices[i].to_u64() * 3
+        pixels[i * 4] = p.colors[color + 2]
+        pixels[i * 4 + 1] = p.colors[color + 1]
+        pixels[i * 4 + 2] = p.colors[color]
+    }
+}
+
+/// Writes the color of each pixel to `indices`.
+pub fn Palette.map(mut p: Palette, pixels: [u8], mut indices: [u8]) {
+    for i in 0..indices.len() {
+        let at = i * 4
+        let shade = shade_of(pixels, at)
+        if p.nearest[shade] == 0 { p.nearest[shade] = p.search(pixels[at + 2].to_i32(), pixels[at + 1].to_i32(), pixels[at].to_i32()) + 1 }
+        indices[i] = (p.nearest[shade] - 1).to_u8()
+    }
+}

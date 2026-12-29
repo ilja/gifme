@@ -1,0 +1,17 @@
+/// Gifme records a part of the screen and saves it as a GIF.
+Package {
+    name: "gifme"
+    version: "0.1.0"
+    entry: "gifme.main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["gifme_*"]
+        macos: Link { c_sources: ["native/viewfinder_mac.m", "native/capture_mac.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"], frameworks: ["AppKit", "CoreMedia", "CoreVideo", "QuartzCore", "ScreenCaptureKit"], libs: ["compression"] }
+    }
+}

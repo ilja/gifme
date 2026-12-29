@@ -1,0 +1,63 @@
+/// Puts the pictures of the recording in the editor: the one that shows now, and the filmstrip.
+namespace gifme
+
+priv const THUMBS: u64 = 8
+/// Pixels of the filmstrip for each point.
+priv const STRIP_SCALE: f32 = 2.0
+
+/// What the preview shows: this frame, at this size, with the colors of the GIF of this number.
+@derive(Eq, Copy)
+priv struct Shot { frame: u64, size: PixelSize, colors: u64 }
+
+@derive(Copy)
+pub struct Screening {
+    /// None when the window is new.
+    priv shot: Option<Shot> = .None
+}
+
+/// A new window has no pictures yet.
+pub fn Screening.clear(mut p: Screening) { p.shot = .None }
+
+/// Shows the pixels that the GIF has. Answers whether there is something new to draw.
+pub fn Screening.show(mut p: Screening, mut window: ui.Window, s: Session, times: [f32], mut gif: Option<Gif>, number: u64) -> bool needs { Capture, ui.WindowHost } {
+    let shot = Shot { frame: frame_at(times, s.source_time()), size: PixelSize { w: s.gif_width(), h: s.gif_height() }, colors: if gif is .Some(_) { number } else { 0 } }
+    if p.shot == .Some(shot) { return false }
+    if p.shot is .None { show_strip(mut window, s, times) }
+    let source = image.Image { w: s.source.w, h: s.source.h, pixels: Vec.filled(s.source.w.to_u64() * s.source.h.to_u64() * 4, 0u8) }
+    let .Some(small) = picture(shot.frame, mut source, shot.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }) else { return false }
+    if std.mem.take(mut gif) is .Some(made) {
+        made.palette.recolor(mut small.pixels)
+        gif = .Some(move made)
+    }
+    p.shot = .Some(shot)
+    window.upload_external(preview_slot(), small.pixels, small.w.to_u64(), small.h.to_u64(), .Bgra8)
+}
+
+/// Pictures from all over the recording side by side, each cut to fill its place.
+priv fn show_strip(mut window: ui.Window, s: Session, times: [f32]) needs { Capture, ui.WindowHost } {
+    let thumb_w = (STRIP_W * STRIP_SCALE / THUMBS.to_f32()).round().to_u64()
+    let thumb_h = (STRIP_H * STRIP_SCALE).round().to_u64()
+    let source: Vec<u8> = Vec.filled(s.source.w.to_u64() * s.source.h.to_u64() * 4, 0u8)
+    let thumbs: Vec<image.Image> = []
+    for i in 0..THUMBS {
+        let time = (i.to_f32() + 0.5) / THUMBS.to_f32() * s.recorded
+        if Capture.read(frame_at(times, time), mut source) == 0 { return }
+        thumbs.push(cut_to_fill(source, s.source, thumb_w, thumb_h) ?? return)
+    }
+    let strip: Vec<u8> = Vec.with_capacity(thumb_w * THUMBS * thumb_h * 4)
+    for y in 0..thumb_h { for thumb in thumbs { strip.push_bytes(thumb.pixels.view_of()[y * thumb_w * 4..(y + 1) * thumb_w * 4]) } }
+    let _ = window.upload_external(strip_slot(), strip, thumb_w * THUMBS, thumb_h, .Bgra8)
+}
+
+/// The middle of the picture with the shape of `w` by `h`, made that size.
+pub fn cut_to_fill(pixels: [u8], size: PixelSize, w: u64, h: u64) -> image.Image fails { image.Error } {
+    let (from_w, from_h) = (size.w.to_u64(), size.h.to_u64())
+    let cut_w = std.num.max(std.num.min(from_w, from_h * w / h), 1)
+    let cut_h = std.num.max(std.num.min(from_h, from_w * h / w), 1)
+    let cut: Vec<u8> = Vec.with_capacity(cut_w * cut_h * 4)
+    for y in 0..cut_h {
+        let at = ((y + (from_h - cut_h) / 2) * from_w + (from_w - cut_w) / 2) * 4
+        cut.push_bytes(pixels[at..at + cut_w * 4])
+    }
+    image.resample(image.Image { w: cut_w.to_u32(), h: cut_h.to_u32(), pixels: cut }, w.to_u32(), h.to_u32(), .Hamming)?
+}

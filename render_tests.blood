@@ -1,0 +1,121 @@
+namespace gifme
+
+priv const W: u64 = 97
+priv const H: u64 = 61
+
+/// A dark ground with a gradient, and a red block that moves with `frame`. Pixels are BGRA.
+priv fn paint(frame: u64, mut pixels: [u8]) -> bool {
+    for y in 0..H {
+        for x in 0..W {
+            let at = (y * W + x) * 4
+            let block = x >= frame * 5 && x < frame * 5 + 12 && y >= 20 && y < 32
+            pixels[at] = if block { 38 } else { 30 }
+            pixels[at + 1] = if block { 38 } else { 28 }
+            pixels[at + 2] = if block { 220 } else if y >= 40 { (x * 2).to_u8() } else { 28 }
+            pixels[at + 3] = 255
+        }
+    }
+    true
+}
+
+priv const FULL: PixelSize = PixelSize { w: 97, h: 61 }
+
+/// The largest difference in one channel between the picture on the canvas and the painted frame.
+priv fn worst_difference(canvas: image.Image, frame: u64) -> u32 {
+    let wanted: Vec<u8> = Vec.filled(W * H * 4, 0u8)
+    let _ = paint(frame, mut wanted)
+    let worst: u32 = 0
+    for i in 0..W * H {
+        for (rgba, bgra) in [(0u64, 2u64), (1u64, 1u64), (2u64, 0u64)] {
+            let a = canvas.pixels[i * 4 + rgba].to_i32()
+            let b = wanted[i * 4 + bgra].to_i32()
+            worst = std.num.max(worst, (a - b).abs().to_u32())
+        }
+    }
+    worst
+}
+
+priv fn bytes_of(steps: [Step], source: PixelSize, size: PixelSize, read: |u64, mut [u8]| -> bool) -> Vec<u8> {
+    let .Some(gif) = render_gif(steps, source, size, read, { _ => true }) else { return [] }
+    gif.bytes.clone()
+}
+
+test "a GIF reads back as the recording, with its delays, for ever" {
+    let steps: Vec<Step> = []
+    for frame in 0..10u64 { steps.push(Step { frame, delay: 6 + frame.to_u32() }) }
+    let bytes = bytes_of(steps, FULL, FULL, paint)
+    let reader = image.gif_open(bytes, image.Caps.default())?
+    for step in steps {
+        let .Some(frame) = image.gif_next(bytes, mut reader)? else {
+            assert false
+            return
+        }
+        assert frame.delay_ms == step.delay * 10
+        assert worst_difference(reader.frame(), step.frame) <= 2
+    }
+    assert image.gif_next(bytes, mut reader)? is .None
+    assert reader.loop_count() == .Some(0)
+}
+
+test "pictures that are the same become one longer one" {
+    let steps = [Step { frame: 1, delay: 200 }, Step { frame: 1, delay: 100 }, Step { frame: 2, delay: 5 }]
+    let bytes = bytes_of(steps, FULL, FULL, paint)
+    let reader = image.gif_open(bytes, image.Caps.default())?
+    let delays: Vec<u32> = []
+    while image.gif_next(bytes, mut reader)? is .Some(frame) { delays.push(frame.delay_ms) }
+    assert delays == [3000, 50]
+}
+
+/// Few colors in no order, the same for the same `frame`.
+priv fn noise(frame: u64, mut pixels: [u8]) -> bool {
+    let x: u32 = 7 + frame.to_u32()
+    for i in 0..pixels.len() {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+        pixels[i] = if i % 4 == 3 { 255 } else { ((x >> 24) & 0xc0).to_u8() }
+    }
+    true
+}
+
+test "noise with more runs than LZW has codes for reads back" {
+    let size = PixelSize { w: 320, h: 200 }
+    let bytes = bytes_of([Step { frame: 0, delay: 10 }, Step { frame: 1, delay: 10 }], size, size, noise)
+    let reader = image.gif_open(bytes, image.Caps.default())?
+    let wanted: Vec<u8> = Vec.filled(320 * 200 * 4, 0u8)
+    for frame in 0..2u64 {
+        assert image.gif_next(bytes, mut reader)? is .Some(_)
+        let _ = noise(frame, mut wanted)
+        for i in 0..320 * 200u64 { assert reader.frame().pixels[i * 4 + 1] == wanted[i * 4 + 1] }
+    }
+}
+
+test "the pixel size makes the GIF smaller" {
+    let bytes = bytes_of([Step { frame: 0, delay: 10 }], FULL, PixelSize { w: 48, h: 30 }, paint)
+    let header = image.inspect(bytes, image.Caps.default())?
+    assert header.w == 48
+    assert header.h == 30
+}
+
+test "work that is stopped gives no GIF" {
+    assert render_gif([Step { frame: 0, delay: 10 }], FULL, FULL, paint, { _ => false }) is .None
+}
+
+test "the preview has the pixels of the GIF" {
+    let size = PixelSize { w: 32, h: 20 }
+    let .Some(gif) = render_gif([Step { frame: 3, delay: 10 }], FULL, size, paint, { _ => true }) else {
+        assert false
+        return
+    }
+    let reader = image.gif_open(gif.bytes, image.Caps.default())?
+    assert image.gif_next(gif.bytes, mut reader)? is .Some(_)
+    let source = image.Image { w: FULL.w, h: FULL.h, pixels: Vec.filled(W * H * 4, 0u8) }
+    let .Some(small) = picture(3, mut source, size, paint) else {
+        assert false
+        return
+    }
+    gif.palette.recolor(mut small.pixels)
+    for i in 0..32 * 20u64 {
+        assert small.pixels[i * 4] == reader.frame().pixels[i * 4 + 2]
+        assert small.pixels[i * 4 + 1] == reader.frame().pixels[i * 4 + 1]
+        assert small.pixels[i * 4 + 2] == reader.frame().pixels[i * 4]
+    }
+}
