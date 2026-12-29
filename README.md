@@ -9,24 +9,22 @@ Record a part of your screen on a Mac and save it as a GIF. Written in [Blood](h
 3. Trim it, and choose the speed, loop, pixel size and frame rate. You always see how large the file is.
 4. Press **Save GIF…**
 
-## Build
+## Install
 
-You need an Apple silicon Mac with macOS 15 or later, the Xcode Command Line Tools and Blood 0.0.26.
+You need an Apple silicon Mac with macOS 15 or later, the Xcode Command Line Tools, [just](https://github.com/casey/just) and Blood 0.0.26.
 
 ```sh
 git clone https://github.com/ilja/gifme.git
 cd gifme
-mkdir -p out
-blood build gifme.main -o out/gifme
-out/gifme
+just install
 ```
 
-The first time, macOS asks you to allow screen recording. The permission goes to the program that you start Gifme from, such as your terminal.
+This builds Gifme and puts it in `/Applications`. The first time that you record, macOS asks you to allow screen recording. Run `just` to see what else there is.
 
 ## Record from the command line
 
 ```sh
-out/gifme --record 200,200,640,400 3 demo.gif
+/Applications/Gifme.app/Contents/MacOS/Gifme --record 200,200,640,400 3 demo.gif
 ```
 
 This records 3 seconds of an area at x 200 and y 200, 640 points wide and 400 high. Unlike most tools, y counts from the bottom of the screen.

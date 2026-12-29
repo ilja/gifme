@@ -6,5 +6,4 @@
 *.exp
 *.o
 *.obj
-/gifme
-/out
+/target
