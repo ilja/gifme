@@ -58,3 +58,7 @@ install: app
 
 # Everything that must pass before a commit
 qa: check lint test build
+
+# Release a new version on GitHub and in the Homebrew tap. STEP is patch, minor, major or a version such as 1.2.3
+release STEP="patch":
+    scripts/release.sh {{STEP}}
