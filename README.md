@@ -2,7 +2,7 @@
 
 Record a part of your screen on a Mac and save it as a GIF. Written in [Blood](https://github.com/anomalyco/blood).
 
-![Gifme records a part of the screen, then shows it in the editor, where the pixel size and the loop change](docs/gifme.gif)
+![Gifme records a part of the screen. In the editor both ends are trimmed, and the pixel size and the loop change](docs/gifme.gif)
 
 Gifme recorded this GIF of itself.
 
