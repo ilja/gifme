@@ -195,3 +195,44 @@ test "handles stay on the strip and apart, wherever the selection is" {
         }
     }
 }
+
+/// Takes a handle in the middle and moves it to this moment.
+priv fn drag_handle(mut s: Session, grip: Grip, to: f32) {
+    let (left, right) = handles(s)
+    let (x, edge) = if grip == .Start { (left, s.start) } else { (right, s.end) }
+    let at = (x + HANDLE_W / 2.0) / STRIP_W
+    s.take(.Timeline { began: true, at })
+    s.take(.Timeline { began: false, at: at + (to - edge) / s.recorded })
+}
+
+test "a handle that is dragged shows the frame where it cuts" {
+    // The first and the last picture of the GIF, whichever way it plays.
+    for loop_ix in 0..LOOPS.len() {
+        let s = editing()
+        s.take(.PickLoop(loop_ix))
+        drag_handle(mut s, .End, 4.0)
+        assert !s.playing
+        assert (s.source_time() - 4.0).abs() <= 1.0 / 15.0 + 0.001
+        drag_handle(mut s, .Start, 1.0)
+        assert (s.source_time() - 1.0).abs() <= 1.0 / 15.0 + 0.001
+        // Playing starts at the beginning of the GIF.
+        s.take(.PlayOrPause)
+        assert s.source_time() == (if LOOPS[loop_ix] == .Reverse { s.end } else { s.start })
+    }
+}
+
+test "the frame at the right handle is the last of the GIF" {
+    let s = editing()
+    s.take(.PickRate(0))
+    drag_handle(mut s, .End, 4.03)
+    let times = tenths(60)
+    let steps = s.steps(times)
+    assert frame_at(times, s.source_time()) == steps[steps.len() - 1].frame
+}
+
+test "the playhead shows its own frame after a cut" {
+    let s = editing()
+    drag_handle(mut s, .End, 4.0)
+    s.take(.Timeline { began: true, at: 2.0 / 6.0 })
+    assert (s.source_time() - 2.0).abs() <= 1.0 / 15.0
+}

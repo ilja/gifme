@@ -62,6 +62,8 @@ pub struct Session {
     played: f32 = 0.0
     playing: bool = false
     grip: Grip = .Playhead
+    /// A handle was moved last, so the preview shows the frame where it cuts.
+    cutting: bool = false
     /// How far from its edge the pointer took a handle, as a part of the timeline.
     grip_offset: f32 = 0.0
     speed: f32 = 1.0
@@ -97,8 +99,19 @@ priv fn Session.moment(s: Session, played: f32) -> f32 {
     }
 }
 
+/// The moment of the picture where the held handle cuts: the earliest or the latest that the GIF has.
+priv fn cut_time(s: Session) -> f32 {
+    let last = s.moment((s.gif_frames() - 1).to_f32() / RATES[s.rate_ix].to_f32())
+    match LOOPS[s.loop_ix] {
+        .Forward => if s.grip == .Start { s.start } else { last }
+        .Reverse => if s.grip == .Start { last } else { s.end }
+        .PingPong => if s.grip == .Start { s.start } else { s.end }
+    }
+}
+
 /// The moment that shows now. It steps at the chosen frame rate, so the preview is as choppy as the GIF.
 pub fn Session.source_time(s: Session) -> f32 {
+    if s.cutting { return cut_time(s) }
     let rate = RATES[s.rate_ix].to_f32()
     s.moment((s.played * rate + 0.001).floor() / rate)
 }
@@ -158,6 +171,7 @@ pub fn Session.finish_recording(mut s: Session, seconds: f32, source: PixelSize)
     s.end = s.recorded
     s.played = 0.0
     s.playing = true
+    s.cutting = false
     s.source = source
     s.notice = ""
 }
@@ -193,6 +207,7 @@ priv fn drag_timeline(mut s: Session, began: bool, at: f32) {
             .Playhead => 0.0
         }
         s.playing = false
+        s.cutting = s.grip != .Playhead
     }
     let time = (at - s.grip_offset) * s.recorded
     match s.grip {
@@ -224,15 +239,20 @@ pub fn Session.take(mut s: Session, msg: Msg) {
             s.area.w = w
             s.area.h = h
         }
-        .PlayOrPause => s.playing = !s.playing
+        .PlayOrPause => {
+            s.playing = !s.playing
+            s.cutting = false
+        }
         .Timeline { began, at } => drag_timeline(mut s, began, at)
         .Speed(speed) => {
             s.speed = speed
             s.played = 0.0
+            s.cutting = false
         }
         .PickLoop(ix) => {
             s.loop_ix = ix
             s.played = 0.0
+            s.cutting = false
         }
         .PickSize(ix) => s.size_ix = ix
         .PickRate(ix) => s.rate_ix = ix

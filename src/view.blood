@@ -194,7 +194,7 @@ priv fn draw_timeline(s: Session, mut v: ui.View<Msg>) {
         place(mut v, "top", left, 0.0, right + HANDLE_W - left, 3.0, 0.0, red)
         place(mut v, "bottom", left, STRIP_H - 3.0, right + HANDLE_W - left, 3.0, 0.0, red)
         // Behind a handle it would show at the edges.
-        if now >= left + HANDLE_W && now + 2.0 <= right { place(mut v, "now", now, 0.0, 2.0, STRIP_H, 0.0, ink(1.0)) }
+        if !s.cutting && now >= left + HANDLE_W && now + 2.0 <= right { place(mut v, "now", now, 0.0, 2.0, STRIP_H, 0.0, ink(1.0)) }
         place(mut v, "start", left, 0.0, HANDLE_W, STRIP_H, 0.0, red)
         place(mut v, "end", right, 0.0, HANDLE_W, STRIP_H, 0.0, red)
         v.button_box("hold", "", .Fill, .Fill, clear_style(mut v), .Nothing)
