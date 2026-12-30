@@ -56,6 +56,11 @@ install: app
     rm -rf /Applications/Gifme.app
     cp -R target/Gifme.app /Applications/
 
+# Take pictures of the windows without opening one, in target/snap
+snap *PICTURES="choosing recording editing trimming small": build
+    mkdir -p target/snap
+    for picture in {{PICTURES}}; do target/gifme --snap $picture target/snap/$picture.png; done
+
 # Everything that must pass before a commit
 qa: check lint test build
 

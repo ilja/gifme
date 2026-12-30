@@ -1,0 +1,101 @@
+/// Pictures of the windows without showing one, for who works on Gifme. The recording in them is made up.
+namespace gifme
+
+priv const SAMPLE_W: u64 = 640
+priv const SAMPLE_H: u64 = 400
+priv const SAMPLE_FRAMES: u64 = 90
+priv const SAMPLE_RATE: f32 = 30.0
+/// Blue, green and red of each ball.
+priv const BALLS: [[u8; 3]; 5] = [[60, 150, 245], [220, 205, 75], [235, 60, 205], [100, 80, 245], [50, 220, 255]]
+
+/// Three seconds of five balls that go up and down.
+pub layer Capture.Sample: Capture {
+    fn start(x: f32, y: f32, w: f32, h: f32) {}
+    fn stop() {}
+    fn status() -> u32 { 0 }
+    fn fault(mut text: [u8]) -> u64 { 0 }
+    fn seconds() -> f32 { SAMPLE_FRAMES.to_f32() / SAMPLE_RATE }
+    fn size() -> u64 { SAMPLE_W << 32 | SAMPLE_H }
+    fn count() -> u64 { SAMPLE_FRAMES }
+    fn time(frame: u64) -> f32 { frame.to_f32() / SAMPLE_RATE }
+    fn read(frame: u64, mut pixels: [u8]) -> u32 {
+        draw_balls(frame.to_f32() / SAMPLE_RATE, mut pixels)
+        1
+    }
+    fn stamp(mut text: [u8]) -> u64 { 0 }
+}
+
+priv fn draw_balls(time: f32, mut pixels: [u8]) {
+    for i in 0..SAMPLE_W * SAMPLE_H {
+        pixels[i * 4] = 51
+        pixels[i * 4 + 1] = 33
+        pixels[i * 4 + 2] = 26
+        pixels[i * 4 + 3] = 255
+    }
+    for ball in 0..BALLS.len() {
+        let middle_x = 80 + ball.to_i64() * 120
+        let middle_y = 200 + ((time * 3.0 + ball.to_f32() * 0.8).sin() * 120.0).to_i64()
+        for y in middle_y - 40..middle_y + 40 {
+            for x in middle_x - 40..middle_x + 40 {
+                if (x - middle_x) * (x - middle_x) + (y - middle_y) * (y - middle_y) > 1600 { continue }
+                let at = (y.to_u64() * SAMPLE_W + x.to_u64()) * 4
+                for channel in 0..3u64 { pixels[at + channel] = BALLS[ball][channel] }
+            }
+        }
+    }
+}
+
+/// The window in the middle of its work. None when there is no such picture.
+priv fn posed(name: str) -> Option<(Pane, Session)> needs { Capture } {
+    let s = Session {}
+    if name == "choosing" { return .Some((.Viewfinder, move s)) }
+    if name == "recording" {
+        s.take(.Record)
+        s.recorded = 2.4
+        return .Some((.Viewfinder, move s))
+    }
+    s.finish_recording(Capture.seconds(), capture_size())
+    s.playing = false
+    match name {
+        "editing" => s.played = 1.2
+        "small" => {
+            s.take(.PickSize(2))
+            s.played = 1.2
+        }
+        "trimming" => {
+            s.start = 0.5
+            s.take(.Timeline { began: true, at: 1.0 })
+            s.take(.Timeline { began: false, at: 0.7 })
+        }
+        _ => return .None
+    }
+    .Some((.Editor, move s))
+}
+
+/// Writes the picture of this name. Answers what went wrong, if anything did.
+pub fn snap(name: str, path: str) -> Option<str> needs { ui.WindowHost } {
+    provide { Capture.Sample } {
+        let .Some((pane, s)) = posed(name) else { return .Some("there is no picture $name") }
+        let size = if pane == .Viewfinder { around(s.area.w, s.area.h) } else { editor_size(s.source, 1600.0, 1000.0) }
+        let window = ui.Window.open(size.w, size.h, "Gifme", .Dark, .Headless { scale: .Retina2x })
+        if !window.is_open() { return .Some("no window for a picture") }
+        defer window.close()
+        let scene = ui.Scene.open<Msg>(256, size.w, size.h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        if pane == .Editor {
+            let times = capture_times()
+            let gif = render_gif(s.steps(times), s.source, PixelSize { w: s.gif_width(), h: s.gif_height() }, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true })
+            if gif is .Some(made) { s.bytes = made.bytes.len() }
+            let screening = Screening {}
+            let _ = screening.show(mut window, s, times, mut gif, 1)
+        }
+        // The first frames measure the texts.
+        for _ in 0..4u64 {
+            scene.invalidate()
+            let kind = scene.step_host_with(s, mut window, { s, mut v => draw(pane, s, mut v) })
+            let _ = window.present_offscreen(mut scene, kind, false)
+        }
+        if window.screenshot(path) { .None } else { .Some("no picture at $path") }
+    }
+}

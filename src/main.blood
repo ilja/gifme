@@ -2,8 +2,10 @@
 ///
 ///     gifme
 ///     gifme --record X,Y,W,H SECONDS OUT.gif
+///     gifme --snap choosing|recording|editing|trimming|small OUT.png
 ///
 /// `--record` shows no window. It records that part of the screen, in points from the bottom left of the first screen.
+/// `--snap` shows no window either. It writes a picture of one, with a recording that is made up.
 namespace gifme
 
 /// The window with the hole, as `ui` has no such window. `native/viewfinder_mac.m` implements it.
@@ -287,6 +289,7 @@ pub fn main() -> u8 {
             let seconds = std.num.parse_f64(args[2]) ?? 0.0
             if seconds > 0.0 { return record_file(area, seconds.to_f32().min(LONGEST_RECORDING), args[3]) }
         }
-        refuse("usage: gifme [--record X,Y,W,H SECONDS OUT.gif]")
+        if args.len() == 3 && args[0] == "--snap" { return if snap(args[1], args[2]) is .Some(reason) { refuse(reason) } else { 0 } }
+        refuse("usage: gifme [--record X,Y,W,H SECONDS OUT.gif | --snap PICTURE OUT.png]")
     }
 }
