@@ -236,3 +236,78 @@ test "the playhead shows its own frame after a cut" {
     s.take(.Timeline { began: true, at: 2.0 / 6.0 })
     assert (s.source_time() - 2.0).abs() <= 1.0 / 15.0
 }
+
+test "dragging crop corners and sides shrinks the GIF and keeps pixel size on top" {
+    let s = editing()
+    s.take(.CropStart { x: 0.0, y: 0.0, w: 640.0, h: 400.0, clicks: 1 })
+    assert s.crop_grip == .TopLeft
+    s.take(.CropMove { x: 100.0, y: 50.0, w: 640.0, h: 400.0 })
+    s.take(.CropEnd)
+    assert s.crop == Crop { x: 100, y: 50, w: 540, h: 350 }
+    s.take(.CropStart { x: 640.0, y: 400.0, w: 640.0, h: 400.0, clicks: 1 })
+    assert s.crop_grip == .BottomRight
+    s.take(.CropMove { x: 450.0, y: 340.0, w: 640.0, h: 400.0 })
+    s.take(.CropEnd)
+    assert s.crop == Crop { x: 100, y: 50, w: 350, h: 290 }
+    assert s.is_cropped()
+    s.take(.PickSize(2))
+    assert s.gif_width() == 175
+    assert s.gif_height() == 145
+    assert s.preview_width() == 320
+    assert s.preview_height() == 200
+}
+
+test "dragging inside the crop moves it and double-clicking resets it" {
+    let s = editing()
+    s.crop = Crop { x: 100, y: 50, w: 200, h: 150 }
+    s.take(.CropStart { x: 200.0, y: 125.0, w: 640.0, h: 400.0, clicks: 1 })
+    assert s.crop_grip == .Move
+    s.take(.CropMove { x: 800.0, y: 600.0, w: 640.0, h: 400.0 })
+    s.take(.CropEnd)
+    assert s.crop == Crop { x: 440, y: 250, w: 200, h: 150 }
+    // Double-click inside resets to the whole recording.
+    s.take(.CropStart { x: 500.0, y: 300.0, w: 640.0, h: 400.0, clicks: 2 })
+    assert !s.is_cropped()
+    assert s.crop == Crop { x: 0, y: 0, w: 640, h: 400 }
+}
+
+test "a crop never gets smaller than LEAST_CROP" {
+    let s = editing()
+    s.take(.CropStart { x: 0.0, y: 200.0, w: 640.0, h: 400.0, clicks: 1 })
+    assert s.crop_grip == .Left
+    s.take(.CropMove { x: 900.0, y: 200.0, w: 640.0, h: 400.0 })
+    s.take(.CropEnd)
+    assert s.crop.w == LEAST_CROP
+    assert s.crop.x == 640 - LEAST_CROP
+}
+
+test "dragging the preview in the editor crops and double-clicking resets" {
+    let s = editing()
+    let size = editor_size(s.source, 1600.0, 1000.0)
+    let w = ui.Scene.open<Msg>(256, size.w, size.h)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_editor)
+    let left = ((size.w - 640.0) / 2.0).floor()
+    let top = STAGE_TOP + ((size.h - PANEL_H - STAGE_TOP - STAGE_EDGE - 400.0) / 2.0).floor()
+    let crop_id = ui.key("root").child("stage").child("preview").child("crop")
+    // Hovering over the preview targets the crop control; moving off clears it.
+    w.input_with(mut s, .Move { x: left + 100.0, y: top + 100.0 }, draw_editor, on)
+    assert w.hovered() == crop_id
+    w.input_with(mut s, .Move { x: 2.0, y: 2.0 }, draw_editor, on)
+    assert w.hovered() != crop_id
+    // Drag top-left corner inward by (80, 40).
+    w.input_with(mut s, .Down { x: left, y: top }, draw_editor, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_editor)
+    w.input_with(mut s, .Move { x: left + 80.0, y: top + 40.0 }, draw_editor, on)
+    w.input_with(mut s, .Up { x: left + 80.0, y: top + 40.0 }, draw_editor, on)
+    assert s.crop == Crop { x: 80, y: 40, w: 560, h: 360 }
+    assert s.crop_grip == .None
+    // Double-click inside resets.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_editor)
+    w.input_with(mut s, .Down { x: left + 300.0, y: top + 200.0 }, draw_editor, on)
+    w.input_with(mut s, .Up { x: left + 300.0, y: top + 200.0 }, draw_editor, on)
+    w.input_with(mut s, .Down { x: left + 300.0, y: top + 200.0 }, draw_editor, on)
+    w.input_with(mut s, .Up { x: left + 300.0, y: top + 200.0 }, draw_editor, on)
+    assert !s.is_cropped()
+}

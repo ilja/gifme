@@ -2,7 +2,7 @@
 ///
 ///     gifme
 ///     gifme --record X,Y,W,H SECONDS OUT.gif
-///     gifme --snap choosing|recording|editing|trimming|small OUT.png
+///     gifme --snap choosing|recording|editing|trimming|small|cropped|cropping OUT.png
 ///
 /// `--record` shows no window. It records that part of the screen, in points from the bottom left of the first screen.
 /// `--snap` shows no window either. It writes a picture of one, with a recording that is made up.
@@ -49,6 +49,7 @@ pub struct App {
     times: Vec<f32> = []
     /// What the GIF was last asked for, and under which number.
     steps: Vec<Step> = []
+    crop: Crop = Crop { x: 0, y: 0, w: 0, h: 0 }
     size: PixelSize = PixelSize { w: 0, h: 0 }
     asked: u64 = 0
     /// The last GIF that was made, and its number.
@@ -146,9 +147,10 @@ priv fn App.make_gif(mut a: App, shop: Workshop) {
     if s.stage != .Editing { return }
     let size = PixelSize { w: s.gif_width(), h: s.gif_height() }
     let steps = s.steps(a.times)
-    if steps == a.steps && size == a.size { return }
-    a.asked = shop.ask(steps, s.source, size)
+    if steps == a.steps && size == a.size && s.crop == a.crop { return }
+    a.asked = shop.ask(steps, s.source, s.crop, size)
     a.steps = move steps
+    a.crop = s.crop
     a.size = size
     a.session.making = true
 }
@@ -266,7 +268,7 @@ priv fn record_file(area: Region, seconds: f32, path: str) -> u8 needs { Capture
     let s = Session {}
     s.finish_recording(Capture.seconds(), capture_size())
     let began = std.sys.Clock.now()
-    let .Some(gif) = render_gif(s.steps(times), s.source, s.source, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true }) else { return refuse("the recording could not be read") }
+    let .Some(gif) = render_gif(s.steps(times), s.source, full_crop(s.source), s.source, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true }) else { return refuse("the recording could not be read") }
     let millis = (std.sys.Clock.now() - began) / 1_000_000
     std.sys.Fs.write(path, gif.bytes) catch { std.sys.IoError { .. } => return refuse("$path cannot be written") }
     std.sys.Stdio.eprintln("${times.len()} frames in ${seconds_text(s.recorded)}, ${gif.bytes.len()} bytes made in $millis ms")

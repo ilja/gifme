@@ -57,7 +57,7 @@ install: app
     cp -R target/Gifme.app /Applications/
 
 # Take pictures of the windows without opening one, in target/snap
-snap *PICTURES="choosing recording editing trimming small": build
+snap *PICTURES="choosing recording editing trimming small cropped cropping": build
     mkdir -p target/snap
     for picture in {{PICTURES}}; do target/gifme --snap $picture target/snap/$picture.png; done
 

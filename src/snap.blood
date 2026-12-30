@@ -67,6 +67,15 @@ priv fn posed(name: str) -> Option<(Pane, Session)> needs { Capture } {
             s.take(.Timeline { began: true, at: 1.0 })
             s.take(.Timeline { began: false, at: 0.7 })
         }
+        "cropped" => {
+            s.played = 1.2
+            s.crop = Crop { x: 120, y: 60, w: 360, h: 260 }
+        }
+        "cropping" => {
+            s.played = 1.2
+            s.crop = Crop { x: 120, y: 60, w: 360, h: 260 }
+            s.crop_grip = .BottomRight
+        }
         _ => return .None
     }
     .Some((.Editor, move s))
@@ -85,7 +94,7 @@ pub fn snap(name: str, path: str) -> Option<str> needs { ui.WindowHost } {
         scene.prefer(.Instant)
         if pane == .Editor {
             let times = capture_times()
-            let gif = render_gif(s.steps(times), s.source, PixelSize { w: s.gif_width(), h: s.gif_height() }, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true })
+            let gif = render_gif(s.steps(times), s.source, s.crop, PixelSize { w: s.gif_width(), h: s.gif_height() }, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => true })
             if gif is .Some(made) { s.bytes = made.bytes.len() }
             let screening = Screening {}
             let _ = screening.show(mut window, s, times, mut gif, 1)

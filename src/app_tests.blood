@@ -193,3 +193,32 @@ test "a recording that fails halfway still opens the editor" {
         assert b.app.session.stage == .Editing
     }
 }
+
+test "cropping and moving the crop render a new GIF with the cropped size" {
+    provide { FakeScreen, NoViewfinder, std.sys.MemFs, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let b = open_bench()
+        defer close_bench(move b)
+        b.record()
+        b.make()
+        b.take(.Tick)
+        assert !b.app.session.making
+        b.take(.CropStart { x: 0.0, y: 0.0, w: 64.0, h: 40.0, clicks: 1 })
+        b.take(.CropMove { x: 16.0, y: 4.0, w: 64.0, h: 40.0 })
+        b.take(.CropEnd)
+        assert b.app.session.making
+        b.make()
+        b.take(.Tick)
+        assert !b.app.session.making
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/cropped.gif"))
+        b.take(.Save)
+        let file = std.sys.Fs.read("/cropped.gif")?
+        let header = image.inspect(file, image.Caps.default())?
+        assert header.w == 48
+        assert header.h == 36
+        // Moving the crop without changing its size still renders a new GIF.
+        b.take(.CropStart { x: 40.0, y: 20.0, w: 64.0, h: 40.0, clicks: 1 })
+        b.take(.CropMove { x: 30.0, y: 20.0, w: 64.0, h: 40.0 })
+        b.take(.CropEnd)
+        assert b.app.session.making
+    }
+}

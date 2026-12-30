@@ -6,11 +6,15 @@ pub const LONGEST_RECORDING: f32 = 60.0
 pub const SHORTEST_CLIP: f32 = 0.4
 pub const LEAST_AREA_W: f32 = 260.0
 pub const LEAST_AREA_H: f32 = 120.0
+/// The smallest crop in source pixels.
+pub const LEAST_CROP: u32 = 32
 /// The width of the timeline and of a trim handle, in points.
 pub const STRIP_W: f32 = 658.0
 pub const HANDLE_W: f32 = 10.0
 /// How near a trim handle the pointer must be to take it.
 priv const HANDLE_REACH: f32 = 6.0
+/// How near a crop corner or side the pointer must be to take it, in points.
+priv const CROP_REACH: f32 = 12.0
 
 @derive(Eq, Show, Copy)
 pub enum Stage { Choosing, Recording, Editing }
@@ -20,6 +24,15 @@ pub enum Loop { Forward, Reverse, PingPong }
 
 @derive(Eq, Show, Copy)
 pub enum Grip { Start, End, Playhead }
+
+@derive(Eq, Show, Copy)
+pub enum CropGrip { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight }
+
+/// The part of the recording kept in the GIF, in source pixels.
+@derive(Eq, Show, Copy)
+pub struct Crop { x: u32, y: u32, w: u32, h: u32 }
+
+pub fn full_crop(source: PixelSize) -> Crop { Crop { x: 0, y: 0, w: source.w, h: source.h } }
 
 /// The part of the screen to record, in points. As macOS has it, `x` and `y` are its bottom left and `y` goes up.
 @derive(Eq, Show, Copy)
@@ -45,6 +58,9 @@ pub enum Msg {
     Sized { w: f32, h: f32 }
     PlayOrPause
     Timeline { began: bool, at: f32 }
+    CropStart { x: f32, y: f32, w: f32, h: f32, clicks: u32 }
+    CropMove { x: f32, y: f32, w: f32, h: f32 }
+    CropEnd
     Speed(f32)
     PickLoop(u64)
     PickSize(u64)
@@ -72,6 +88,12 @@ pub struct Session {
     rate_ix: u64 = 1
     /// The size of the recording.
     source: PixelSize = PixelSize { w: 1, h: 1 }
+    /// The part of the recording kept in the GIF, in source pixels.
+    crop: Crop = Crop { x: 0, y: 0, w: 1, h: 1 }
+    crop_grip: CropGrip = .None
+    crop_anchor: Crop = Crop { x: 0, y: 0, w: 1, h: 1 }
+    crop_from_x: f32 = 0.0
+    crop_from_y: f32 = 0.0
     /// Bytes of the GIF as it was last made. Zero when there is none yet.
     bytes: u64 = 0
     /// The GIF is being made anew, so `bytes` is of the one before.
@@ -141,8 +163,13 @@ pub fn Session.steps(s: Session, times: [f32]) -> Vec<Step> {
     steps
 }
 
-pub fn Session.gif_width(s: Session) -> u32 { std.num.max<u32>((s.source.w.to_f32() * SIZES[s.size_ix].to_f32() / 100.0).round().to_u32(), 1) }
-pub fn Session.gif_height(s: Session) -> u32 { std.num.max<u32>((s.source.h.to_f32() * SIZES[s.size_ix].to_f32() / 100.0).round().to_u32(), 1) }
+priv fn scaled_pixels(pixels: u32, size_ix: u64) -> u32 { std.num.max<u32>((pixels.to_f32() * SIZES[size_ix].to_f32() / 100.0).round().to_u32(), 1) }
+
+pub fn Session.is_cropped(s: Session) -> bool { s.crop.x > 0 || s.crop.y > 0 || s.crop.w < s.source.w || s.crop.h < s.source.h }
+pub fn Session.preview_width(s: Session) -> u32 { scaled_pixels(s.source.w, s.size_ix) }
+pub fn Session.preview_height(s: Session) -> u32 { scaled_pixels(s.source.h, s.size_ix) }
+pub fn Session.gif_width(s: Session) -> u32 { scaled_pixels(s.crop.w, s.size_ix) }
+pub fn Session.gif_height(s: Session) -> u32 { scaled_pixels(s.crop.h, s.size_ix) }
 pub fn Session.gif_frames(s: Session) -> u32 { std.num.max<u32>((s.gif_seconds() * RATES[s.rate_ix].to_f32()).round().to_u32(), 1) }
 
 /// Lets the preview play on.
@@ -158,6 +185,7 @@ pub fn Session.start_over(mut s: Session, notice: str) {
     s.stage = .Choosing
     s.recorded = 0.0
     s.playing = false
+    s.crop_grip = .None
     s.bytes = 0
     s.making = false
     s.notice = notice.clone()
@@ -173,6 +201,8 @@ pub fn Session.finish_recording(mut s: Session, seconds: f32, source: PixelSize)
     s.playing = true
     s.cutting = false
     s.source = source
+    s.crop = full_crop(source)
+    s.crop_grip = .None
     s.notice = ""
 }
 
@@ -226,6 +256,77 @@ priv fn drag_timeline(mut s: Session, began: bool, at: f32) {
     }
 }
 
+/// What the pointer takes at `(x, y)` in preview points: a corner, a side, the inside to move, or nothing.
+priv fn crop_grip_at(s: Session, x: f32, y: f32, w: f32, h: f32) -> CropGrip {
+    let x0 = s.crop.x.to_f32() / s.source.w.to_f32() * w
+    let y0 = s.crop.y.to_f32() / s.source.h.to_f32() * h
+    let x1 = (s.crop.x + s.crop.w).to_f32() / s.source.w.to_f32() * w
+    let y1 = (s.crop.y + s.crop.h).to_f32() / s.source.h.to_f32() * h
+    let reach_x = CROP_REACH.min((x1 - x0) / 3.0)
+    let reach_y = CROP_REACH.min((y1 - y0) / 3.0)
+    let best: CropGrip = .None
+    let best_d = CROP_REACH * CROP_REACH + 1.0
+    for (grip, cx, cy) in [(CropGrip.TopLeft, x0, y0), (CropGrip.TopRight, x1, y0), (CropGrip.BottomLeft, x0, y1), (CropGrip.BottomRight, x1, y1)] {
+        if (x - cx).abs() <= CROP_REACH && (y - cy).abs() <= CROP_REACH {
+            let d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if d < best_d {
+                best = grip
+                best_d = d
+            }
+        }
+    }
+    if best != .None { return best }
+    if x >= x0 - CROP_REACH && x <= x0 + reach_x && y >= y0 - CROP_REACH && y <= y1 + CROP_REACH { return .Left }
+    if x >= x1 - reach_x && x <= x1 + CROP_REACH && y >= y0 - CROP_REACH && y <= y1 + CROP_REACH { return .Right }
+    if y >= y0 - CROP_REACH && y <= y0 + reach_y && x >= x0 - CROP_REACH && x <= x1 + CROP_REACH { return .Top }
+    if y >= y1 - reach_y && y <= y1 + CROP_REACH && x >= x0 - CROP_REACH && x <= x1 + CROP_REACH { return .Bottom }
+    if x >= x0 && x <= x1 && y >= y0 && y <= y1 { return .Move }
+    .None
+}
+
+priv fn start_crop(mut s: Session, x: f32, y: f32, w: f32, h: f32, clicks: u32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let x0 = s.crop.x.to_f32() / s.source.w.to_f32() * w
+    let y0 = s.crop.y.to_f32() / s.source.h.to_f32() * h
+    let x1 = (s.crop.x + s.crop.w).to_f32() / s.source.w.to_f32() * w
+    let y1 = (s.crop.y + s.crop.h).to_f32() / s.source.h.to_f32() * h
+    if clicks >= 2 && x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+        s.crop = full_crop(s.source)
+        s.crop_grip = .None
+        return
+    }
+    let grip = crop_grip_at(s, x, y, w, h)
+    s.crop_grip = grip
+    if grip == .None { return }
+    s.crop_anchor = s.crop
+    s.crop_from_x = x / w * s.source.w.to_f32()
+    s.crop_from_y = y / h * s.source.h.to_f32()
+}
+
+priv fn move_crop(mut s: Session, x: f32, y: f32, w: f32, h: f32) {
+    if s.crop_grip == .None || w <= 0.0 || h <= 0.0 { return }
+    let dx = (x / w * s.source.w.to_f32() - s.crop_from_x).round().to_i32()
+    let dy = (y / h * s.source.h.to_f32() - s.crop_from_y).round().to_i32()
+    let a = s.crop_anchor
+    if s.crop_grip == .Move {
+        let nx = std.num.clamp(a.x.to_i32() + dx, 0, (s.source.w - a.w).to_i32()).to_u32()
+        let ny = std.num.clamp(a.y.to_i32() + dy, 0, (s.source.h - a.h).to_i32()).to_u32()
+        s.crop = Crop { x: nx, y: ny, w: a.w, h: a.h }
+        return
+    }
+    let min_w = std.num.min(LEAST_CROP, s.source.w).to_i32()
+    let min_h = std.num.min(LEAST_CROP, s.source.h).to_i32()
+    let left = a.x.to_i32()
+    let top = a.y.to_i32()
+    let right = (a.x + a.w).to_i32()
+    let bottom = (a.y + a.h).to_i32()
+    if s.crop_grip is .Left | .TopLeft | .BottomLeft { left = std.num.clamp(left + dx, 0, right - min_w) }
+    if s.crop_grip is .Right | .TopRight | .BottomRight { right = std.num.clamp(right + dx, left + min_w, s.source.w.to_i32()) }
+    if s.crop_grip is .Top | .TopLeft | .TopRight { top = std.num.clamp(top + dy, 0, bottom - min_h) }
+    if s.crop_grip is .Bottom | .BottomLeft | .BottomRight { bottom = std.num.clamp(bottom + dy, top + min_h, s.source.h.to_i32()) }
+    s.crop = Crop { x: left.to_u32(), y: top.to_u32(), w: (right - left).to_u32(), h: (bottom - top).to_u32() }
+}
+
 pub fn Session.take(mut s: Session, msg: Msg) {
     if !(msg is .Tick | .Sized { .. }) { s.notice = "" }
     match msg {
@@ -244,6 +345,9 @@ pub fn Session.take(mut s: Session, msg: Msg) {
             s.cutting = false
         }
         .Timeline { began, at } => drag_timeline(mut s, began, at)
+        .CropStart { x, y, w, h, clicks } => start_crop(mut s, x, y, w, h, clicks)
+        .CropMove { x, y, w, h } => move_crop(mut s, x, y, w, h)
+        .CropEnd => s.crop_grip = .None
         .Speed(speed) => {
             s.speed = speed
             s.played = 0.0

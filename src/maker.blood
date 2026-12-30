@@ -1,7 +1,7 @@
 /// Makes GIFs on a thread of its own, so the size is known while the user still changes things.
 namespace gifme
 
-pub struct Job { number: u64, steps: Vec<Step>, source: PixelSize, size: PixelSize }
+pub struct Job { number: u64, steps: Vec<Step>, source: PixelSize, crop: Crop, size: PixelSize }
 
 /// There is no GIF when the recording could not be read.
 pub struct Made { number: u64, gif: Option<Gif> }
@@ -22,9 +22,9 @@ pub fn Workshop.close(move w: Workshop) {
 }
 
 /// Asks for a GIF and gives up the one before.
-pub fn Workshop.ask(w: Workshop, steps: Vec<Step>, source: PixelSize, size: PixelSize) -> u64 {
+pub fn Workshop.ask(w: Workshop, steps: Vec<Step>, source: PixelSize, crop: Crop, size: PixelSize) -> u64 {
     let number = w.wanted.with({ n => n.fetch_add(1, .AcqRel) }) + 1
-    let _ = w.jobs.try_send(Job { number, steps: steps.clone(), source, size })
+    let _ = w.jobs.try_send(Job { number, steps: steps.clone(), source, crop, size })
     number
 }
 
@@ -36,7 +36,7 @@ priv fn is_wanted(wanted: std.sync.Shared<std.sync.Atomic<u64>>, job: Job) -> bo
 /// Makes the GIF of one job, unless it is given up.
 priv fn make_one(job: Job, made: std.sync.Sink<Made>, wanted: std.sync.Shared<std.sync.Atomic<u64>>) needs { Capture } {
     if !is_wanted(wanted, job) { return }
-    let gif = render_gif(job.steps, job.source, job.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => is_wanted(wanted, job) })
+    let gif = render_gif(job.steps, job.source, job.crop, job.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }, { _ => is_wanted(wanted, job) })
     if !is_wanted(wanted, job) { return }
     let _ = made.try_send(Made { number: job.number, gif: move gif })
 }

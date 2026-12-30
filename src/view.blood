@@ -15,6 +15,8 @@ pub const STRIP_H: f32 = 44.0
 /// Room around the preview. Above it are the buttons of the window.
 priv const STAGE_TOP: f32 = 36.0
 priv const STAGE_EDGE: f32 = 16.0
+/// Extra room around the preview image so outer crop handles are easy to grab.
+priv const CROP_MARGIN: f32 = 8.0
 priv const PANEL_H: f32 = 242.0
 priv const LABEL_W: f32 = 92.0
 priv const INK: u32 = 0xe8e8ea
@@ -37,7 +39,7 @@ pub fn editor_size(source: PixelSize, screen_w: f32, screen_h: f32) -> ui.Size {
 pub fn preview_scale(s: Session, w: f32, h: f32) -> f32 {
     let room_w = (w - 2.0 * STAGE_EDGE).max(1.0)
     let room_h = (h - STAGE_TOP - STAGE_EDGE - PANEL_H).max(1.0)
-    (room_w / s.gif_width().to_f32()).min(room_h / s.gif_height().to_f32()).min(1.0)
+    (room_w / s.preview_width().to_f32()).min(room_h / s.preview_height().to_f32()).min(1.0)
 }
 
 /// Such as `489 KB` or `1.2 MB`.
@@ -124,11 +126,15 @@ priv fn draw_editor_parts(s: Session, mut v: ui.View<Msg>) {
     let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x09090b, 1.0)) })
     let (window_w, window_h) = (v.width(), v.height())
     let scale = preview_scale(s, window_w, window_h)
-    let (w, h) = ((s.gif_width().to_f32() * scale).round(), (s.gif_height().to_f32() * scale).round())
+    let (w, h) = ((s.preview_width().to_f32() * scale).round(), (s.preview_height().to_f32() * scale).round())
     // Whole points, or the picture would be blurred.
     let left = ((window_w - w) / 2.0).floor()
     let top = STAGE_TOP + ((window_h - PANEL_H - STAGE_TOP - STAGE_EDGE - h) / 2.0).floor()
-    v.col("stage", ui.Box { h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }, style: stage }) { mut v => v.image("footage", ui.Size.new(w, h), ui.ImageId.external(preview_slot())) }
+    let pad_x = (left - CROP_MARGIN).max(0.0)
+    let pad_y = (top - CROP_MARGIN).max(0.0)
+    let margin_x = left - pad_x
+    let margin_y = top - pad_y
+    v.col("stage", ui.Box { h: .Fill, pad: ui.Insets { left: pad_x, top: pad_y, right: 0.0, bottom: 0.0 }, style: stage }) { mut v => draw_preview(s, w, h, margin_x, margin_y, mut v) }
     let panel_side = ((window_w - EDITOR_W) / 2.0).floor().max(0.0) + SIDE
     v.col("panel", ui.Box { h: .Fixed { pt: PANEL_H }, gap: 14.0, pad: ui.Insets.xy(panel_side, 16.0) }) { mut v =>
         v.row("time", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
@@ -200,6 +206,68 @@ priv fn draw_timeline(s: Session, mut v: ui.View<Msg>) {
         v.button_box("hold", "", .Fill, .Fill, clear_style(mut v), .Nothing)
         v.describe_label("Start, end and playhead")
         v.on_drag { ev => .Some(.Timeline { began: ev.kind is .Start, at: ev.ratio_x() }) }
+    }
+}
+
+/// The preview image, with the cropped-out parts dimmed and red crop handles on hover.
+priv fn draw_preview(s: Session, w: f32, h: f32, margin_x: f32, margin_y: f32, mut v: ui.View<Msg>) {
+    v.stack("preview", ui.Box { w: .Fixed { pt: w + 2.0 * margin_x }, h: .Fixed { pt: h + 2.0 * margin_y } }) { mut v =>
+        let show_handles = v.is_hovered(v.scope_id().child("crop")) || s.crop_grip != .None
+        v.col("footage_box", ui.Box { h: .Fill, pad: ui.Insets { left: margin_x, top: margin_y, right: 0.0, bottom: 0.0 } }) { mut v => v.image("footage", ui.Size.new(w, h), ui.ImageId.external(preview_slot())) }
+        let cx0 = margin_x + (s.crop.x.to_f32() / s.source.w.to_f32() * w).round()
+        let cy0 = margin_y + (s.crop.y.to_f32() / s.source.h.to_f32() * h).round()
+        let cx1 = margin_x + ((s.crop.x + s.crop.w).to_f32() / s.source.w.to_f32() * w).round()
+        let cy1 = margin_y + ((s.crop.y + s.crop.h).to_f32() / s.source.h.to_f32() * h).round()
+        let ch = (cy1 - cy0).max(1.0)
+        if s.is_cropped() {
+            let shade = ui.Color.from_rgb(0x09090b, 0.78)
+            if cy0 > margin_y { place(mut v, "shade_top", margin_x, margin_y, w, cy0 - margin_y, 0.0, shade) }
+            if margin_y + h > cy1 { place(mut v, "shade_bottom", margin_x, cy1, w, margin_y + h - cy1, 0.0, shade) }
+            if cx0 > margin_x { place(mut v, "shade_left", margin_x, cy0, cx0 - margin_x, ch, 0.0, shade) }
+            if margin_x + w > cx1 { place(mut v, "shade_right", cx1, cy0, margin_x + w - cx1, ch, 0.0, shade) }
+        }
+        if show_handles { draw_crop_handles(cx0, cy0, cx1, cy1, mut v) }
+        v.button_box("crop", "", .Fill, .Fill, clear_style(mut v), .Nothing)
+        v.describe_label("Crop the GIF")
+        let dragging = s.crop_grip != .None
+        v.on_input { move e =>
+            let pw = (e.rect.w - 2.0 * margin_x).max(1.0)
+            let ph = (e.rect.h - 2.0 * margin_y).max(1.0)
+            match e.kind {
+                .Down { button: .Left, clicks } => .Send(.CropStart { x: e.x - margin_x, y: e.y - margin_y, w: pw, h: ph, clicks })
+                .Move => if dragging { .Send(.CropMove { x: e.x - margin_x, y: e.y - margin_y, w: pw, h: ph }) } else { .Pass }
+                .Up { button: .Left } | .Cancel => if dragging { .Send(.CropEnd) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn draw_crop_handles(cx0: f32, cy0: f32, cx1: f32, cy1: f32, mut v: ui.View<Msg>) {
+    let red = ui.Color.from_rgb(RED, 1.0)
+    let cw = (cx1 - cx0).max(1.0)
+    let ch = (cy1 - cy0).max(1.0)
+    place(mut v, "edge_top", cx0, cy0, cw, 2.0, 0.0, red)
+    place(mut v, "edge_bottom", cx0, cy1 - 2.0, cw, 2.0, 0.0, red)
+    place(mut v, "edge_left", cx0, cy0, 2.0, ch, 0.0, red)
+    place(mut v, "edge_right", cx1 - 2.0, cy0, 2.0, ch, 0.0, red)
+    let arm_x = (cw / 3.0).min(16.0)
+    let arm_y = (ch / 3.0).min(16.0)
+    place(mut v, "tl_h", cx0 - 1.0, cy0 - 1.0, arm_x, 4.0, 1.0, red)
+    place(mut v, "tl_v", cx0 - 1.0, cy0 - 1.0, 4.0, arm_y, 1.0, red)
+    place(mut v, "tr_h", cx1 + 1.0 - arm_x, cy0 - 1.0, arm_x, 4.0, 1.0, red)
+    place(mut v, "tr_v", cx1 - 3.0, cy0 - 1.0, 4.0, arm_y, 1.0, red)
+    place(mut v, "bl_h", cx0 - 1.0, cy1 - 3.0, arm_x, 4.0, 1.0, red)
+    place(mut v, "bl_v", cx0 - 1.0, cy1 + 1.0 - arm_y, 4.0, arm_y, 1.0, red)
+    place(mut v, "br_h", cx1 + 1.0 - arm_x, cy1 - 3.0, arm_x, 4.0, 1.0, red)
+    place(mut v, "br_v", cx1 - 3.0, cy1 + 1.0 - arm_y, 4.0, arm_y, 1.0, red)
+    if cw >= 56.0 {
+        place(mut v, "mid_top", cx0 + (cw - 20.0) / 2.0, cy0 - 1.0, 20.0, 4.0, 2.0, red)
+        place(mut v, "mid_bottom", cx0 + (cw - 20.0) / 2.0, cy1 - 3.0, 20.0, 4.0, 2.0, red)
+    }
+    if ch >= 56.0 {
+        place(mut v, "mid_left", cx0 - 1.0, cy0 + (ch - 20.0) / 2.0, 4.0, 20.0, 2.0, red)
+        place(mut v, "mid_right", cx1 - 3.0, cy0 + (ch - 20.0) / 2.0, 4.0, 20.0, 2.0, red)
     }
 }
 

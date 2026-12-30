@@ -36,7 +36,7 @@ priv fn worst_difference(canvas: image.Image, frame: u64) -> u32 {
 }
 
 priv fn bytes_of(steps: [Step], source: PixelSize, size: PixelSize, read: |u64, mut [u8]| -> bool) -> Vec<u8> {
-    let .Some(gif) = render_gif(steps, source, size, read, { _ => true }) else { return [] }
+    let .Some(gif) = render_gif(steps, source, full_crop(source), size, read, { _ => true }) else { return [] }
     gif.bytes.clone()
 }
 
@@ -96,19 +96,19 @@ test "the pixel size makes the GIF smaller" {
 }
 
 test "work that is stopped gives no GIF" {
-    assert render_gif([Step { frame: 0, delay: 10 }], FULL, FULL, paint, { _ => false }) is .None
+    assert render_gif([Step { frame: 0, delay: 10 }], FULL, full_crop(FULL), FULL, paint, { _ => false }) is .None
 }
 
 test "the preview has the pixels of the GIF" {
     let size = PixelSize { w: 32, h: 20 }
-    let .Some(gif) = render_gif([Step { frame: 3, delay: 10 }], FULL, size, paint, { _ => true }) else {
+    let .Some(gif) = render_gif([Step { frame: 3, delay: 10 }], FULL, full_crop(FULL), size, paint, { _ => true }) else {
         assert false
         return
     }
     let reader = image.gif_open(gif.bytes, image.Caps.default())?
     assert image.gif_next(gif.bytes, mut reader)? is .Some(_)
     let source = image.Image { w: FULL.w, h: FULL.h, pixels: Vec.filled(W * H * 4, 0u8) }
-    let .Some(small) = picture(3, mut source, size, paint) else {
+    let .Some(small) = picture(3, mut source, full_crop(FULL), size, paint) else {
         assert false
         return
     }
@@ -148,4 +148,27 @@ test "one pixel among millions keeps its color" {
     census.see([254, 254, 250, 255], 1)
     let palette = Palette.of(census)
     assert palette.len() == 2
+}
+
+test "cropping cuts out only the chosen rectangle" {
+    let crop = Crop { x: 10, y: 20, w: 30, h: 16 }
+    let .Some(gif) = render_gif([Step { frame: 2, delay: 10 }], FULL, crop, PixelSize { w: crop.w, h: crop.h }, paint, { _ => true }) else {
+        assert false
+        return
+    }
+    let reader = image.gif_open(gif.bytes, image.Caps.default())?
+    assert image.gif_next(gif.bytes, mut reader)? is .Some(_)
+    let frame = reader.frame()
+    assert frame.w == 30
+    assert frame.h == 16
+    // In frame 2, the red block is at x in 10..22, y in 20..32, so top-left of the crop is red and right half is dark.
+    assert frame.pixels[0] == 220
+    assert frame.pixels[20 * 4] == 28
+    let .Some(half) = render_gif([Step { frame: 2, delay: 10 }], FULL, crop, PixelSize { w: 15, h: 8 }, paint, { _ => true }) else {
+        assert false
+        return
+    }
+    let header = image.inspect(half.bytes, image.Caps.default())?
+    assert header.w == 15
+    assert header.h == 8
 }
