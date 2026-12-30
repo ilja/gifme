@@ -1,7 +1,7 @@
 /// Gifme records a part of the screen and saves it as a GIF.
 Package {
     name: "gifme"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "gifme.main"
     toolchain: "0.0.26"
     deps: [
