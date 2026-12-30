@@ -1,6 +1,6 @@
 # Gifme
 
-A small macOS app that records a part of the screen and saves it as a GIF. It is written in [Blood](https://blood-lang.org) 0.0.26. Load the `blood` skill before you read or write `.blood` files.
+A small macOS app that records a part of the screen and saves it as a GIF. It is written in [Blood](https://blood-lang.org) 0.0.27. Load the `blood` skill before you read or write `.blood` files.
 
 - `src/session.blood`: what the user is doing, as plain data. No clock, file or window.
 - `src/view.blood`: how the windows look. `src/screening.blood` puts the frames of the recording in them.

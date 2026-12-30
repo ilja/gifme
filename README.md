@@ -25,7 +25,7 @@ Apple has not checked (notarized) Gifme. macOS would refuse to open it for that,
 
 ## Build it yourself
 
-You need the Xcode Command Line Tools, [just](https://github.com/casey/just) and [Blood](https://github.com/anomalyco/blood) 0.0.26.
+You need the Xcode Command Line Tools, [just](https://github.com/casey/just) and [Blood](https://github.com/anomalyco/blood) 0.0.27.
 
 ```sh
 git clone https://github.com/ilja/gifme.git
