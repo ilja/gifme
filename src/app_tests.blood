@@ -204,7 +204,7 @@ test "cropping and moving the crop render a new GIF with the cropped size" {
         assert !b.app.session.making
         b.take(.CropStart { x: 0.0, y: 0.0, w: 64.0, h: 40.0, clicks: 1 })
         b.take(.CropMove { x: 16.0, y: 4.0, w: 64.0, h: 40.0 })
-        b.take(.CropEnd)
+        b.take(.CropEnd { x: 16.0, y: 4.0, w: 64.0, h: 40.0 })
         assert b.app.session.making
         b.make()
         b.take(.Tick)
@@ -218,7 +218,7 @@ test "cropping and moving the crop render a new GIF with the cropped size" {
         // Moving the crop without changing its size still renders a new GIF.
         b.take(.CropStart { x: 40.0, y: 20.0, w: 64.0, h: 40.0, clicks: 1 })
         b.take(.CropMove { x: 30.0, y: 20.0, w: 64.0, h: 40.0 })
-        b.take(.CropEnd)
+        b.take(.CropEnd { x: 30.0, y: 20.0, w: 64.0, h: 40.0 })
         assert b.app.session.making
     }
 }

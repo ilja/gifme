@@ -242,12 +242,12 @@ test "dragging crop corners and sides shrinks the GIF and keeps pixel size on to
     s.take(.CropStart { x: 0.0, y: 0.0, w: 640.0, h: 400.0, clicks: 1 })
     assert s.crop_grip == .TopLeft
     s.take(.CropMove { x: 100.0, y: 50.0, w: 640.0, h: 400.0 })
-    s.take(.CropEnd)
+    s.take(.CropEnd { x: 100.0, y: 50.0, w: 640.0, h: 400.0 })
     assert s.crop == Crop { x: 100, y: 50, w: 540, h: 350 }
     s.take(.CropStart { x: 640.0, y: 400.0, w: 640.0, h: 400.0, clicks: 1 })
     assert s.crop_grip == .BottomRight
     s.take(.CropMove { x: 450.0, y: 340.0, w: 640.0, h: 400.0 })
-    s.take(.CropEnd)
+    s.take(.CropEnd { x: 450.0, y: 340.0, w: 640.0, h: 400.0 })
     assert s.crop == Crop { x: 100, y: 50, w: 350, h: 290 }
     assert s.is_cropped()
     s.take(.PickSize(2))
@@ -263,7 +263,7 @@ test "dragging inside the crop moves it and double-clicking resets it" {
     s.take(.CropStart { x: 200.0, y: 125.0, w: 640.0, h: 400.0, clicks: 1 })
     assert s.crop_grip == .Move
     s.take(.CropMove { x: 800.0, y: 600.0, w: 640.0, h: 400.0 })
-    s.take(.CropEnd)
+    s.take(.CropEnd { x: 800.0, y: 600.0, w: 640.0, h: 400.0 })
     assert s.crop == Crop { x: 440, y: 250, w: 200, h: 150 }
     // Double-click inside resets to the whole recording.
     s.take(.CropStart { x: 500.0, y: 300.0, w: 640.0, h: 400.0, clicks: 2 })
@@ -276,9 +276,30 @@ test "a crop never gets smaller than LEAST_CROP" {
     s.take(.CropStart { x: 0.0, y: 200.0, w: 640.0, h: 400.0, clicks: 1 })
     assert s.crop_grip == .Left
     s.take(.CropMove { x: 900.0, y: 200.0, w: 640.0, h: 400.0 })
-    s.take(.CropEnd)
+    s.take(.CropEnd { x: 900.0, y: 200.0, w: 640.0, h: 400.0 })
     assert s.crop.w == LEAST_CROP
     assert s.crop.x == 640 - LEAST_CROP
+}
+
+test "a tiny crop at 33% can still be moved from its center, and corner arms grab the corner" {
+    let s = editing()
+    s.take(.PickSize(3))
+    s.crop = Crop { x: 100, y: 100, w: LEAST_CROP, h: LEAST_CROP }
+    let (pw, ph) = (s.preview_width().to_f32(), s.preview_height().to_f32())
+    let cx = (100.0 + LEAST_CROP.to_f32() / 2.0) / 640.0 * pw
+    let cy = (100.0 + LEAST_CROP.to_f32() / 2.0) / 400.0 * ph
+    s.take(.CropStart { x: cx, y: cy, w: pw, h: ph, clicks: 1 })
+    assert s.crop_grip == .Move
+    s.take(.CropCancel)
+    assert s.crop_grip == .None
+    // On a large crop, 14 pt along the visible top-left L-arm still grabs the corner.
+    s.take(.PickSize(0))
+    s.crop = full_crop(s.source)
+    s.take(.CropStart { x: 14.0, y: 1.0, w: 640.0, h: 400.0, clicks: 1 })
+    assert s.crop_grip == .TopLeft
+    // Release position is applied on CropEnd, even without a preceding Move.
+    s.take(.CropEnd { x: 34.0, y: 21.0, w: 640.0, h: 400.0 })
+    assert s.crop == Crop { x: 20, y: 20, w: 620, h: 380 }
 }
 
 test "dragging the preview in the editor crops and double-clicking resets" {

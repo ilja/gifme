@@ -27,6 +27,7 @@ priv fn ink(alpha: f32) -> ui.Color { ui.Color.from_rgb(INK, alpha) }
 /// The images that `Screening` puts on the window.
 pub fn preview_slot() -> ui.ExternalSlot { ui.ExternalSlot { raw: 1 } }
 pub fn strip_slot() -> ui.ExternalSlot { ui.ExternalSlot { raw: 2 } }
+pub fn crop_slot() -> ui.ExternalSlot { ui.ExternalSlot { raw: 3 } }
 
 /// The size of an editor that shows this recording in full, as far as the screen has room for it.
 pub fn editor_size(source: PixelSize, screen_w: f32, screen_h: f32) -> ui.Size {
@@ -218,6 +219,7 @@ priv fn draw_preview(s: Session, w: f32, h: f32, margin_x: f32, margin_y: f32, m
         let cy0 = margin_y + (s.crop.y.to_f32() / s.source.h.to_f32() * h).round()
         let cx1 = margin_x + ((s.crop.x + s.crop.w).to_f32() / s.source.w.to_f32() * w).round()
         let cy1 = margin_y + ((s.crop.y + s.crop.h).to_f32() / s.source.h.to_f32() * h).round()
+        let cw = (cx1 - cx0).max(1.0)
         let ch = (cy1 - cy0).max(1.0)
         if s.is_cropped() {
             let shade = ui.Color.from_rgb(0x09090b, 0.78)
@@ -225,6 +227,7 @@ priv fn draw_preview(s: Session, w: f32, h: f32, margin_x: f32, margin_y: f32, m
             if margin_y + h > cy1 { place(mut v, "shade_bottom", margin_x, cy1, w, margin_y + h - cy1, 0.0, shade) }
             if cx0 > margin_x { place(mut v, "shade_left", margin_x, cy0, cx0 - margin_x, ch, 0.0, shade) }
             if margin_x + w > cx1 { place(mut v, "shade_right", cx1, cy0, margin_x + w - cx1, ch, 0.0, shade) }
+            v.col("cropped_box", ui.Box { h: .Fill, pad: ui.Insets { left: cx0, top: cy0, right: 0.0, bottom: 0.0 } }) { mut v => v.image("cropped", ui.Size.new(cw, ch), ui.ImageId.external(crop_slot())) }
         }
         if show_handles { draw_crop_handles(cx0, cy0, cx1, cy1, mut v) }
         v.button_box("crop", "", .Fill, .Fill, clear_style(mut v), .Nothing)
@@ -236,7 +239,8 @@ priv fn draw_preview(s: Session, w: f32, h: f32, margin_x: f32, margin_y: f32, m
             match e.kind {
                 .Down { button: .Left, clicks } => .Send(.CropStart { x: e.x - margin_x, y: e.y - margin_y, w: pw, h: ph, clicks })
                 .Move => if dragging { .Send(.CropMove { x: e.x - margin_x, y: e.y - margin_y, w: pw, h: ph }) } else { .Pass }
-                .Up { button: .Left } | .Cancel => if dragging { .Send(.CropEnd) } else { .Pass }
+                .Up { button: .Left } => if dragging { .Send(.CropEnd { x: e.x - margin_x, y: e.y - margin_y, w: pw, h: ph }) } else { .Pass }
+                .Cancel => if dragging { .Send(.CropCancel) } else { .Pass }
                 _ => .Pass
             }
         }

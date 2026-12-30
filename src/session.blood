@@ -60,7 +60,8 @@ pub enum Msg {
     Timeline { began: bool, at: f32 }
     CropStart { x: f32, y: f32, w: f32, h: f32, clicks: u32 }
     CropMove { x: f32, y: f32, w: f32, h: f32 }
-    CropEnd
+    CropEnd { x: f32, y: f32, w: f32, h: f32 }
+    CropCancel
     Speed(f32)
     PickLoop(u64)
     PickSize(u64)
@@ -256,6 +257,12 @@ priv fn drag_timeline(mut s: Session, began: bool, at: f32) {
     }
 }
 
+/// Whether `(dx, dy)` (positive inward from a corner) hits its L-shaped handle without reaching the center.
+priv fn hits_corner(dx: f32, dy: f32, arm_x: f32, arm_y: f32, reach_x: f32, reach_y: f32) -> bool {
+    if dx < -CROP_REACH || dy < -CROP_REACH { return false }
+    (dx <= arm_x && dy <= reach_y) || (dx <= reach_x && dy <= arm_y)
+}
+
 /// What the pointer takes at `(x, y)` in preview points: a corner, a side, the inside to move, or nothing.
 priv fn crop_grip_at(s: Session, x: f32, y: f32, w: f32, h: f32) -> CropGrip {
     let x0 = s.crop.x.to_f32() / s.source.w.to_f32() * w
@@ -264,10 +271,17 @@ priv fn crop_grip_at(s: Session, x: f32, y: f32, w: f32, h: f32) -> CropGrip {
     let y1 = (s.crop.y + s.crop.h).to_f32() / s.source.h.to_f32() * h
     let reach_x = CROP_REACH.min((x1 - x0) / 3.0)
     let reach_y = CROP_REACH.min((y1 - y0) / 3.0)
+    let arm_x = ((x1 - x0) / 3.0).min(16.0)
+    let arm_y = ((y1 - y0) / 3.0).min(16.0)
     let best: CropGrip = .None
-    let best_d = CROP_REACH * CROP_REACH + 1.0
-    for (grip, cx, cy) in [(CropGrip.TopLeft, x0, y0), (CropGrip.TopRight, x1, y0), (CropGrip.BottomLeft, x0, y1), (CropGrip.BottomRight, x1, y1)] {
-        if (x - cx).abs() <= CROP_REACH && (y - cy).abs() <= CROP_REACH {
+    let best_d = 1e9f32
+    for (grip, cx, cy, sx, sy) in [
+        (CropGrip.TopLeft, x0, y0, 1.0f32, 1.0f32),
+        (CropGrip.TopRight, x1, y0, -1.0f32, 1.0f32),
+        (CropGrip.BottomLeft, x0, y1, 1.0f32, -1.0f32),
+        (CropGrip.BottomRight, x1, y1, -1.0f32, -1.0f32),
+    ] {
+        if hits_corner((x - cx) * sx, (y - cy) * sy, arm_x, arm_y, reach_x, reach_y) {
             let d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
             if d < best_d {
                 best = grip
@@ -347,7 +361,11 @@ pub fn Session.take(mut s: Session, msg: Msg) {
         .Timeline { began, at } => drag_timeline(mut s, began, at)
         .CropStart { x, y, w, h, clicks } => start_crop(mut s, x, y, w, h, clicks)
         .CropMove { x, y, w, h } => move_crop(mut s, x, y, w, h)
-        .CropEnd => s.crop_grip = .None
+        .CropEnd { x, y, w, h } => {
+            move_crop(mut s, x, y, w, h)
+            s.crop_grip = .None
+        }
+        .CropCancel => s.crop_grip = .None
         .Speed(speed) => {
             s.speed = speed
             s.played = 0.0

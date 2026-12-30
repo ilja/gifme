@@ -25,9 +25,8 @@ priv fn stride_of(width: u64, pixels: u64) -> u64 {
 
 priv fn common_divisor(a: u64, b: u64) -> u64 { if b == 0 { a } else { common_divisor(b, a % b) } }
 
-/// Reads a frame as BGRA, cuts out `crop`, and makes it `size`.
-pub fn picture(frame: u64, mut source: image.Image, crop: Crop, size: PixelSize, read: |u64, mut [u8]| -> bool) -> Option<image.Image> {
-    if !read(frame, mut source.pixels) { return .None }
+/// Cuts out `crop` from `source` and scales it to `size`.
+pub fn crop_and_scale(source: image.Image, crop: Crop, size: PixelSize) -> Option<image.Image> {
     if crop.x == 0 && crop.y == 0 && crop.w == source.w && crop.h == source.h {
         if size.w == source.w && size.h == source.h { return .Some(image.Image { w: source.w, h: source.h, pixels: source.pixels.clone() }) }
         // The order of the channels makes no difference to this.
@@ -45,27 +44,45 @@ pub fn picture(frame: u64, mut source: image.Image, crop: Crop, size: PixelSize,
     .Some(image.resample(cropped, size.w, size.h, .Hamming) ?? return .None)
 }
 
+/// Reads a frame as BGRA, cuts out `crop`, and makes it `size`.
+pub fn picture(frame: u64, mut source: image.Image, crop: Crop, size: PixelSize, read: |u64, mut [u8]| -> bool) -> Option<image.Image> {
+    if !read(frame, mut source.pixels) { return .None }
+    crop_and_scale(source, crop, size)
+}
+
 /// `read` writes a frame to its buffer. `goes_on` hears how much is done, from 0 to 1, and may stop the work; then there is no GIF.
 pub fn render_gif(steps: [Step], source_size: PixelSize, crop: Crop, size: PixelSize, read: |u64, mut [u8]| -> bool, goes_on: |f32| -> bool) -> Option<Gif> {
     if steps.is_empty() { return .None }
     let pixels = source_size.w.to_u64() * source_size.h.to_u64()
     let source = image.Image { w: source_size.w, h: source_size.h, pixels: Vec.filled(pixels * 4, 0u8) }
+    let direct = crop.x == 0 && crop.y == 0 && crop.w == source_size.w && crop.h == source_size.h && size == source_size
     let census = Census.new()
     let seen = std.num.min(steps.len(), SEEN_PICTURES)
     let small = size.w.to_u64() * size.h.to_u64()
     for i in 0..seen {
         if !goes_on(0.0) { return .None }
         let step = steps[i * (steps.len() - 1) / std.num.max(seen - 1, 1)]
-        let .Some(view_of_step) = picture(step.frame, mut source, crop, size, read) else { return .None }
-        census.see(view_of_step.pixels, stride_of(size.w.to_u64(), small * seen))
+        let stride = stride_of(size.w.to_u64(), small * seen)
+        if direct {
+            if !read(step.frame, mut source.pixels) { return .None }
+            census.see(source.pixels, stride)
+        } else {
+            let .Some(view_of_step) = picture(step.frame, mut source, crop, size, read) else { return .None }
+            census.see(view_of_step.pixels, stride)
+        }
     }
     let palette = Palette.of(census)
     let writer = GifWriter.new(size.w, size.h, palette)
     let indices: Vec<u8> = Vec.filled(small, 0u8)
     for i in 0..steps.len() {
         if !goes_on(i.to_f32() / steps.len().to_f32()) { return .None }
-        let .Some(now) = picture(steps[i].frame, mut source, crop, size, read) else { return .None }
-        palette.map(now.pixels, mut indices)
+        if direct {
+            if !read(steps[i].frame, mut source.pixels) { return .None }
+            palette.map(source.pixels, mut indices)
+        } else {
+            let .Some(now) = picture(steps[i].frame, mut source, crop, size, read) else { return .None }
+            palette.map(now.pixels, mut indices)
+        }
         writer.add(indices, steps[i].delay)
     }
     .Some(Gif { bytes: GifWriter.finish(move writer), palette })

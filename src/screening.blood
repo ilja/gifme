@@ -5,9 +5,9 @@ priv const THUMBS: u64 = 8
 /// Pixels of the filmstrip for each point.
 priv const STRIP_SCALE: f32 = 2.0
 
-/// What the preview shows: this frame, at this size, with the colors of the GIF of this number.
+/// What the preview shows: this frame, at this size, with this crop and the colors of the GIF of this number.
 @derive(Eq, Copy)
-priv struct Shot { frame: u64, size: PixelSize, colors: u64 }
+priv struct Shot { frame: u64, size: PixelSize, crop: Crop, colors: u64 }
 
 pub struct Screening {
     /// None when the window is new.
@@ -21,17 +21,29 @@ pub fn Screening.clear(mut p: Screening) { p.shot = .None }
 
 /// Shows the pixels that the GIF has. Answers whether there is something new to draw.
 pub fn Screening.show(mut p: Screening, mut window: ui.Window, s: Session, times: [f32], mut gif: Option<Gif>, number: u64) -> bool needs { Capture, ui.WindowHost } {
-    let shot = Shot { frame: frame_at(times, s.source_time()), size: PixelSize { w: s.preview_width(), h: s.preview_height() }, colors: if gif is .Some(_) { number } else { 0 } }
+    let shot = Shot { frame: frame_at(times, s.source_time()), size: PixelSize { w: s.preview_width(), h: s.preview_height() }, crop: s.crop, colors: if gif is .Some(_) { number } else { 0 } }
     if p.shot == .Some(shot) { return false }
     if p.shot is .None { show_strip(mut window, s, times) }
     if p.source.w != s.source.w || p.source.h != s.source.h { p.source = image.Image { w: s.source.w, h: s.source.h, pixels: Vec.filled(s.source.w.to_u64() * s.source.h.to_u64() * 4, 0u8) } }
-    let .Some(small) = picture(shot.frame, mut p.source, full_crop(s.source), shot.size, { frame, mut pixels => Capture.read(frame, mut pixels) != 0 }) else { return false }
+    if Capture.read(shot.frame, mut p.source.pixels) == 0 { return false }
+    let .Some(full) = crop_and_scale(p.source, full_crop(s.source), shot.size) else { return false }
+    if s.is_cropped() {
+        let .Some(kept) = crop_and_scale(p.source, s.crop, PixelSize { w: s.gif_width(), h: s.gif_height() }) else { return false }
+        if std.mem.take(mut gif) is .Some(made) {
+            made.palette.recolor(mut kept.pixels)
+            gif = .Some(move made)
+        }
+        p.shot = .Some(shot)
+        let ok_full = window.upload_external(preview_slot(), full.pixels, full.w.to_u64(), full.h.to_u64(), .Bgra8)
+        let ok_crop = window.upload_external(crop_slot(), kept.pixels, kept.w.to_u64(), kept.h.to_u64(), .Bgra8)
+        return ok_full || ok_crop
+    }
     if std.mem.take(mut gif) is .Some(made) {
-        made.palette.recolor(mut small.pixels)
+        made.palette.recolor(mut full.pixels)
         gif = .Some(move made)
     }
     p.shot = .Some(shot)
-    window.upload_external(preview_slot(), small.pixels, small.w.to_u64(), small.h.to_u64(), .Bgra8)
+    window.upload_external(preview_slot(), full.pixels, full.w.to_u64(), full.h.to_u64(), .Bgra8)
 }
 
 /// Pictures from all over the recording side by side, each cut to fill its place.
