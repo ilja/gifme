@@ -1,5 +1,7 @@
 # Gifme
 
+[![BloodPkg](https://bloodpkg.org/badge/ilja/gifme.svg)](https://bloodpkg.org/pkg/ilja/gifme/)
+
 Record a part of your screen on a Mac and save it as a GIF. Written in Blood ([blood-lang.org](https://blood-lang.org)).
 
 ![Gifme records a part of the screen. In the editor both ends are trimmed, and the pixel size and the loop change](docs/gifme.gif)
